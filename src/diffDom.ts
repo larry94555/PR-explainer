@@ -5,8 +5,9 @@
 // GitHub currently serves two diff layouts, and both are supported:
 // - classic: server-rendered `table.diff-table` with `td.blob-num` and
 //   `td.blob-code` cells (what most "Files changed" pages still use).
-// - new: the React diff view with `tr.diff-line-row` and `td.diff-text-cell`
-//   cells (the new "Files changed" experience and commit pages).
+// - new: the React diff view in a `table[data-diff-anchor]`, with
+//   `td.diff-text-cell` (or, since December 2026, `td[data-diff-cell="text"]`)
+//   code cells (the new "Files changed" experience and commit pages).
 // Both layouts come in a unified view (one code cell per row) and a split
 // view (PR 7.2): each row holds the old file on the left and the new file on
 // the right, so a row can carry two lines, a removed one and an added one.
@@ -161,7 +162,7 @@ export function locateRange(
 export function addedLineCells(root: ParentNode): Element[] {
   return Array.from(
     root.querySelectorAll(
-      'table.diff-table tr td.blob-code-addition, table[data-diff-anchor] tr.diff-line-row td.diff-text-cell',
+      'table.diff-table tr td.blob-code-addition, table[data-diff-anchor]:not(.diff-table) tr :is(td.diff-text-cell, td[data-diff-cell="text"])',
     ),
   ).filter((cell) => locateLine(cell)?.side === 'added');
 }
@@ -315,6 +316,10 @@ function classicSide(code: Element): DiffSide | null {
 
 // --- New (React) layout -----------------------------------------------------
 //
+// GitHub has served this view in two markups, and both are read here:
+//
+// Until late 2026, plain class names:
+//
 // <table aria-label="Diff for: src/a.ts" data-diff-anchor="diff-<hash>">
 //   <tr class="diff-line-row">                                         hunk header
 //     <td class="diff-hunk-cell"><code class="diff-text-cell hunk">
@@ -326,23 +331,39 @@ function classicSide(code: Element): DiffSide | null {
 //       <code class="diff-text addition">
 //         <span class="diff-text-marker">+</span><div class="diff-text-inner">code</div>
 //
-// Hunk headers have a `code.diff-text-cell` inside, so the code cell is
-// matched as a `td`.
+// Since December 2026 (the signed-in "Files changed" page), CSS module class
+// names with a hash after the name, and data attributes for each cell:
+//
+// <table aria-label="Diff for: src/a.ts" class="diffLines__Iq8Z6r" data-diff-anchor="diff-<hash>">
+//   <tr class="diffLineRow__K43czL">                                   hunk header
+//     <td data-diff-cell="hunk" class="diffHunkCell__gY06Xn"><code class="diffHunkText__ekEQZU">
+//       <div data-diff-text-inner="true">@@ -178,7 +178,7 @@ ...</div>
+//   <tr class="diffLineRow__K43czL">
+//     <td data-diff-cell="line-number" data-diff-side="left" data-line-number="178">178</td>
+//     <td data-diff-cell="line-number" data-diff-side="right" data-line-number="178">178</td>
+//     <td data-diff-cell="text" data-diff-side="right" data-line-anchor="diff-<hash>R178">
+//       <code class="diffText__zi7oZU addition__…"><div data-diff-text-inner="true">code</div>
+//
+// The hashes change whenever GitHub rebuilds its styles, so class names are
+// matched on the part before the hash (hasClass), and the data attributes are
+// used wherever they exist. Hunk headers have a code element with a
+// diff-text-cell class inside, so the code cell is matched as a `td`. A
+// classic table also has data-diff-anchor, so `.diff-table` is left out.
+
+const REACT_TEXT_CELL = 'td.diff-text-cell, td[data-diff-cell="text"]';
+const REACT_HUNK_CELL = 'td.diff-hunk-cell, td[data-diff-cell="hunk"]';
+const REACT_TEXT_INNER = '.diff-text-inner, [data-diff-text-inner]';
 
 const react: Layout = {
-  row: 'table[data-diff-anchor] tr.diff-line-row',
+  row: 'table[data-diff-anchor]:not(.diff-table) tr',
   readLine(row, column) {
     const cells = cellsOf(row);
-    const cell = column ? cells[column === 'left' ? 1 : 3] : row.querySelector('td.diff-text-cell');
-    // An empty side of a split row is a `td.empty-diff-line`.
-    const code = cell?.matches('td.diff-text-cell') && cell.querySelector('code.diff-text');
+    const cell = column ? cells[column === 'left' ? 1 : 3] : row.querySelector(REACT_TEXT_CELL);
+    // An empty side of a split row is an `empty-diff-line` cell with no code.
+    const code = cell?.matches(REACT_TEXT_CELL) && cell.querySelector('code');
     if (!cell || !code) return null;
 
-    const side: DiffSide = code.classList.contains('addition')
-      ? 'added'
-      : code.classList.contains('deletion')
-        ? 'removed'
-        : 'context';
+    const side = reactSide(row, cell, code, column);
     // The anchor ends in L<n> (old file) or R<n> (new file). An unchanged
     // line is numbered in the new file, whichever side of a split row it is.
     const numbered = side === 'context' && column === 'left' ? cells[3] : cell;
@@ -351,13 +372,39 @@ const react: Layout = {
     const filePath = filePathFor(row);
     if (!filePath || !Number.isInteger(lineNumber) || lineNumber < 1) return null;
 
-    const text = code.querySelector('.diff-text-inner')?.textContent ?? '';
+    const text = code.querySelector(REACT_TEXT_INNER)?.textContent ?? '';
     return { filePath, lineNumber, side, text };
   },
-  isBoundary: (row) => row.querySelector('td.diff-hunk-cell') !== null,
+  isBoundary: (row) => row.querySelector(REACT_HUNK_CELL) !== null,
   headerText: (row) =>
-    row.querySelector('td.diff-hunk-cell .diff-text-inner')?.textContent?.trim() ?? '',
+    row.querySelector(`:is(${REACT_HUNK_CELL}) :is(${REACT_TEXT_INNER})`)?.textContent?.trim() ??
+    '',
 };
+
+// Whether a React layout code cell is an added, removed or unchanged line.
+// The code element's addition or deletion class says so. Should GitHub rename
+// those, a unified row still tells by its line numbers and anchor: a removed
+// line is anchored in the old file (L<n>) and an added line has no old line
+// number.
+function reactSide(row: Element, cell: Element, code: Element, column: Column | null): DiffSide {
+  if (hasClass(code, 'addition')) return 'added';
+  if (hasClass(code, 'deletion')) return 'removed';
+  const anchor = cell.getAttribute('data-line-anchor') ?? '';
+  if (column || !/[LR]\d+$/.test(anchor)) return 'context';
+  if (/L\d+$/.test(anchor)) return 'removed';
+  const oldNumber = cellsOf(row)[0];
+  return oldNumber && (oldNumber.textContent ?? '').trim() === '' ? 'added' : 'context';
+}
+
+// True when `element` has the class `name`, either as written or as a CSS
+// module class: the name in camelCase followed by "__" and a hash, such as
+// diffText__zi7oZU for diff-text.
+function hasClass(element: Element, name: string): boolean {
+  const camel = name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+  return Array.from(element.classList).some(
+    (token) => token === name || token.startsWith(`${camel}__`),
+  );
+}
 
 // --- File path (both layouts) -----------------------------------------------
 

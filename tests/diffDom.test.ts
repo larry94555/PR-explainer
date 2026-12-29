@@ -1,6 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { locateHunk, locateLine, locateRange, locateRow, type DiffRange } from '../src/diffDom';
+import {
+  addedLineCells,
+  locateHunk,
+  locateLine,
+  locateRange,
+  locateRow,
+  type DiffRange,
+} from '../src/diffDom';
 
 function fixture(name: string): string {
   return readFileSync(resolve(import.meta.dirname, 'fixtures', name), 'utf8');
@@ -145,6 +152,86 @@ describe('locateLine on the new (React) diff layout', () => {
   it('returns null when the file path cannot be found', () => {
     el('table').removeAttribute('aria-label');
     expect(locateLine(codeOf(`${ANCHOR}R44`))).toBeNull();
+  });
+});
+
+// GitHub's signed-in "Files changed" page since December 2026: the React
+// view with hashed CSS module class names and data-diff-cell attributes.
+describe('locateLine on the December 2026 React diff markup', () => {
+  beforeEach(() => {
+    document.body.innerHTML = fixture('github-diff-new-2026.html');
+  });
+
+  function codeOf(lineAnchor: string): Element {
+    return el(`td[data-line-anchor="${lineAnchor}"] [data-diff-text-inner]`);
+  }
+
+  it('finds an added line from a click on its code or a highlight span', () => {
+    const expected = {
+      filePath: PATH,
+      lineNumber: 44,
+      side: 'added',
+      text: '| 2.4 | Friendly LLM error messages | Small | Done |',
+    };
+    expect(locateLine(codeOf(`${ANCHOR}R44`))).toEqual(expected);
+    expect(locateLine(codeOf(`${ANCHOR}R44`).querySelector('span')!.firstChild)).toEqual(expected);
+  });
+
+  it('finds a removed line, numbered in the old file', () => {
+    expect(locateLine(codeOf(`${ANCHOR}L44`))).toEqual({
+      filePath: PATH,
+      lineNumber: 44,
+      side: 'removed',
+      text: '| 2.4 | Friendly LLM error messages | Small | Not started |',
+    });
+  });
+
+  it('finds an unchanged line, also from a click on its line number', () => {
+    const expected = {
+      filePath: PATH,
+      lineNumber: 45,
+      side: 'context',
+      text: '| 3.1 | Diff line locator | Medium | Not started |',
+    };
+    expect(locateLine(codeOf(`${ANCHOR}R45`))).toEqual(expected);
+    const row = codeOf(`${ANCHOR}R45`).closest('tr')!;
+    expect(locateLine(row.querySelector('td[data-diff-cell="line-number"]'))).toEqual(expected);
+  });
+
+  it('tells added from removed and unchanged lines by line numbers when the classes are gone', () => {
+    for (const code of document.querySelectorAll('code[class*="ition__"]')) {
+      code.className = 'diffText__zi7oZU';
+    }
+    expect(locateLine(codeOf(`${ANCHOR}R44`))?.side).toBe('added');
+    expect(locateLine(codeOf(`${ANCHOR}L44`))?.side).toBe('removed');
+    expect(locateLine(codeOf(`${ANCHOR}R45`))?.side).toBe('context');
+  });
+
+  it('returns null for the hunk header, its expand button and the column headings', () => {
+    expect(locateLine(el('td[data-diff-cell="hunk"] [data-diff-text-inner]'))).toBeNull();
+    expect(locateLine(el('td[data-diff-cell="hunk"] button'))).toBeNull();
+    expect(locateLine(el('th'))).toBeNull();
+    expect(locateLine(el('h1'))).toBeNull();
+  });
+
+  it('gives the hunk with its header and lines in order', () => {
+    const hunk = locateHunk(codeOf(`${ANCHOR}R44`))!;
+    expect(hunk.header).toBe('@@ -43,3 +43,3 @@ PR Explainer roadmap');
+    expect(hunk.lines.map((l) => `${l.side[0]}${l.lineNumber}`)).toEqual([
+      'c43',
+      'r44',
+      'a44',
+      'c45',
+    ]);
+    expect(hunk.index).toBe(2);
+  });
+
+  it('places the popup next to the clicked row', () => {
+    expect(locateRow(codeOf(`${ANCHOR}R44`))).toBe(codeOf(`${ANCHOR}R44`).closest('tr'));
+  });
+
+  it('lists the added lines for Explain ahead', () => {
+    expect(addedLineCells(document).map((cell) => locateLine(cell)?.lineNumber)).toEqual([44]);
   });
 });
 
