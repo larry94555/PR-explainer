@@ -112,6 +112,7 @@ Each roadmap PR marks itself **Done** here (and in its heading) in the PR itself
 | 11.12 | Ratings next to speed in the Speed test and report | Small | ✅ Done ([#81](https://github.com/larry94555/PR-explainer/pull/81)) |
 | 11.13 | Chrome's built-in model as an optional fallback | Medium | Not started |
 | 11.14 | Save at the top of settings, chat on the page by default, and the clicked code in the chat | Small | ✅ Done ([#83](https://github.com/larry94555/PR-explainer/pull/83)) |
+| 11.15 | Read GitHub's new Files changed markup | Small | ✅ Done ([#84](https://github.com/larry94555/PR-explainer/pull/84)) |
 
 ## Milestone overview
 
@@ -1345,6 +1346,18 @@ At 6.4 tokens per second, 2 seconds is about 12 tokens, so `deepseek-r1:7b` on t
   3. Set **Chat opens in** to **On the page** and save. On a PR's Files changed tab, click a line, then **Ask a question**, and confirm the chat floats over the page with the line number and the line's code at the top, the line is outlined, and a dashed arrow runs from the chat to it. Scroll and confirm the outline and arrow follow the line. Close the chat and confirm both are gone.
   4. Select a few lines, explain them, click **Ask a question**, and confirm each line shows with its number.
   5. Set **Chat opens in** to **Side panel**, save, click a line and **Ask a question** without reloading the PR, and confirm the chat opens in the side panel with the same line and number at the top, and the line on the page is outlined with an **In the chat ▸** tab. Close the side panel and confirm the outline goes.
+
+### PR 11.15: Read GitHub's new Files changed markup (Small) ✅ Done
+- **Status:** Done ([#84](https://github.com/larry94555/PR-explainer/pull/84)). Added after clicking a line on a PR showed no popup, with Ollama running and Test connection passing.
+- **Why it's needed:** In December 2026 GitHub changed the markup of the signed-in Files changed page. Its rows are now `tr.diffLineRow__<hash>` instead of `tr.diff-line-row`, its cells are marked with `data-diff-cell="text"`, `"line-number"` and `"hunk"` instead of `diff-text-cell` and `diff-hunk-cell` classes, and its code is in `[data-diff-text-inner]`. `src/diffDom.ts` matched neither layout, so it found no code line under a click and the extension did nothing. Signed-out visitors still get the classic layout, which kept working.
+- **Problem it solves:** The React layout in `src/diffDom.ts` now reads both markups: rows are any `tr` of a `table[data-diff-anchor]` that is not a classic `.diff-table`; code, hunk and text cells are found by class or by `data-diff-cell`; and added or removed lines are told by an `addition` or `deletion` class whether plain or hashed (`addition__3w3cWj`). Should GitHub rename those classes, a unified row still tells by its anchor (`L<n>` is a removed line) and its empty old line number (an added line). Clicks, selections, hunks, Explain ahead and the chat's pointer all use these functions, so they all work again.
+- **Unit tests added:** `diffDom.test.ts` gets a fixture of the new markup (`tests/fixtures/github-diff-new-2026.html`, modeled on a real signed-in page; its added and removed rows use the class names the page's diffstat uses, since the sample had none) and checks added, removed and unchanged lines from a click on the code, a highlight span or the line number; the side without the addition and deletion classes; null for the hunk header, its expand button and the column headings; the hunk in order; the popup's row; and Explain ahead's added lines. These fail before the change. Every older layout test still passes.
+- **Screenshots:** the built extension's popup on a page with the new markup ([1](screenshots/pr-11.15/1-popup-on-new-markup.png)); no model is running there, so it shows the error.
+- **How to test (Windows 11, Command Prompt):**
+  1. Run `npm install` if you have not since the last pull, then `npm test`. Confirm all tests pass. Run `npm run lint` and `npm run build` and confirm both succeed.
+  2. Reload the extension at `chrome://extensions`, then refresh a PR's Files changed tab while signed in to GitHub.
+  3. Click the code of an added line and confirm the popup opens beside it and explains the line. Repeat on a removed line and an unchanged line, and confirm the popup's header names the right line number.
+  4. Drag across a few lines and confirm the block is explained as a whole.
 
 ---
 
