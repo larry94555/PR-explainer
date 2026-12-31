@@ -67,7 +67,7 @@ export type ClaudeErrorKind =
   | 'console-account'
   | 'usage-limit'
   | 'not-anthropic'
-  | 'managed-hooks'
+  | 'managed-policy'
   | 'model-not-found'
   | 'bad-request'
   | 'other';
@@ -257,7 +257,7 @@ export function buildClaudeArgs(
     // No user, project or local settings files, so their `env` cannot send
     // the request elsewhere (such as an ANTHROPIC_BASE_URL) and their hooks,
     // plugins and API key helpers do not load. Managed settings still apply;
-    // see managedHooks().
+    // see managedPolicyProblem().
     '--setting-sources',
     '',
     // And hooks off, outranking any settings file that is still read.
@@ -646,20 +646,17 @@ export function accountKind(authMethod: string | null): AccountKind | null {
   return 'other';
 }
 
+/** Personal plans, which carry no organization policy the helper would have to trust. */
+export const PERSONAL_PLANS = ['pro', 'max'];
+
 /**
- * Why this sign-in may not be used, or null when it is a Claude subscription
- * reaching Anthropic directly. Anything unknown is refused.
+ * Why this sign-in may not be used, or null when it is a personal Claude
+ * subscription reaching Anthropic directly. `exitCode` is `claude auth
+ * status`'s: valid JSON from a command that then failed, or was stopped by
+ * the time limit, is not trusted. Anything unknown is refused.
  */
-export function accountProblem(auth: AuthInfo | null): ErrorReply | null {
-  if (!auth) {
-    return {
-      type: 'error',
-      kind: 'not-anthropic',
-      message:
-        'Claude Code did not report how it is signed in (claude auth status). Update Claude Code with claude update.',
-    };
-  }
-  if (!auth.loggedIn || accountKind(auth.authMethod) === null) {
+export function accountProblem(auth: AuthInfo | null, exitCode: number | null): ErrorReply | null {
+  if (auth && !auth.loggedIn) {
     return {
       type: 'error',
       kind: 'signed-out',
@@ -667,14 +664,40 @@ export function accountProblem(auth: AuthInfo | null): ErrorReply | null {
         'Claude Code is not signed in. Run claude auth login and sign in with your Claude account.',
     };
   }
+  if (!auth || exitCode !== 0) {
+    return {
+      type: 'error',
+      kind: 'not-anthropic',
+      message:
+        'Claude Code could not confirm how it is signed in (claude auth status failed). Try claude auth status in a terminal, or update Claude Code with claude update.',
+    };
+  }
   const kind = accountKind(auth.authMethod);
-  if (kind === 'console')
+  if (kind === null) {
+    return {
+      type: 'error',
+      kind: 'signed-out',
+      message:
+        'Claude Code is not signed in. Run claude auth login and sign in with your Claude account.',
+    };
+  }
+  if (kind === 'console') {
     return { type: 'error', kind: 'console-account', message: CONSOLE_MESSAGE };
+  }
   if (kind !== 'subscription' || auth.apiProvider !== 'firstParty') {
     return {
       type: 'error',
       kind: 'not-anthropic',
       message: `Claude Code is signed in through ${auth.apiProvider && auth.apiProvider !== 'firstParty' ? auth.apiProvider : auth.authMethod}, not your Claude subscription with Anthropic.`,
+    };
+  }
+  if (!PERSONAL_PLANS.includes(auth.subscriptionType ?? '')) {
+    // Team and Enterprise organizations can send Claude Code settings from
+    // their server (hooks, a gateway) that the helper cannot see or turn off.
+    return {
+      type: 'error',
+      kind: 'managed-policy',
+      message: `Claude through the helper works only with a personal Pro or Max plan; Claude Code reports ${auth.subscriptionType ? `a ${auth.subscriptionType} plan` : 'no plan'}. An organization's plan can carry settings the helper cannot check.`,
     };
   }
   return null;
@@ -687,48 +710,131 @@ export function managedSettingsDir(platform: NodeJS.Platform = process.platform)
   return '/etc/claude-code';
 }
 
-function hasHooks(json: unknown): boolean {
-  const hooks = (json as { hooks?: unknown } | null)?.hooks;
-  if (typeof hooks !== 'object' || hooks === null) return false;
-  return Object.values(hooks).some((entries) => !Array.isArray(entries) || entries.length > 0);
+/**
+ * What in one managed policy could see the prompt or send it elsewhere,
+ * even with --safe-mode and hooks off: hooks, force-enabled plugins (whose
+ * hooks still run), an API key helper, or an `env` that names a key, a
+ * gateway or a cloud provider. Null when there is none of these.
+ */
+export function policyConflict(policy: unknown): string | null {
+  if (typeof policy !== 'object' || policy === null || Array.isArray(policy)) {
+    return 'is not a settings object';
+  }
+  const p = policy as Record<string, unknown>;
+  const hooks = p.hooks;
+  if (
+    typeof hooks === 'object' &&
+    hooks !== null &&
+    Object.values(hooks).some((entries) => !Array.isArray(entries) || entries.length > 0)
+  ) {
+    return 'sets hooks';
+  }
+  if (p.apiKeyHelper) return 'sets an API key helper';
+  const plugins = p.enabledPlugins;
+  if (typeof plugins === 'object' && plugins !== null && Object.values(plugins).some(Boolean)) {
+    return 'turns on plugins';
+  }
+  const env = p.env;
+  if (typeof env === 'object' && env !== null) {
+    const routing = Object.keys(env).filter(isRoutingVariable);
+    if (routing.length) return `sets ${routing.join(', ')}`;
+  }
+  return null;
+}
+
+/** Where Claude Code's managed policies can come from on this computer, for managedPolicyProblem. */
+export interface ManagedSources {
+  /** The file-based policy folder: managed-settings.json and managed-settings.d/. */
+  dir: string;
+  /** MDM profiles (macOS); the helper cannot read them, so any that exists is refused. */
+  profiles: string[];
+  /** Registry policies (Windows): each value's source and JSON, or null when absent. */
+  registry: () => { source: string; json: string | null }[];
+}
+
+function readRegistryPolicy(key: string): string | null {
+  const query = spawnSync('reg', ['query', key, '/v', 'Settings'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000,
+  });
+  if (query.status !== 0) return null;
+  return /Settings\s+REG_(?:EXPAND_)?SZ\s+(.*)$/m.exec(query.stdout)?.[1]?.trim() ?? '';
+}
+
+/** This computer's managed policy sources. */
+export function managedSources(platform: NodeJS.Platform = process.platform): ManagedSources {
+  const user = process.env.USER ?? '';
+  return {
+    dir: managedSettingsDir(platform),
+    profiles:
+      platform === 'darwin'
+        ? [
+            '/Library/Managed Preferences/com.anthropic.claudecode.plist',
+            `/Library/Managed Preferences/${user}/com.anthropic.claudecode.plist`,
+          ]
+        : [],
+    registry: () =>
+      platform === 'win32'
+        ? ['HKLM', 'HKCU'].map((hive) => {
+            const source = `${hive}\\SOFTWARE\\Policies\\ClaudeCode`;
+            return { source, json: readRegistryPolicy(source) };
+          })
+        : [],
+  };
 }
 
 /**
- * The managed settings file that sets hooks, if any. An administrator's
- * hooks run whatever the helper asks (`disableAllHooks` cannot turn them
- * off), and could see the prompt, so the helper will not run with them. A
- * file it cannot read counts too. Hooks delivered by MDM or by an
- * organization's server-managed settings are not files here and are not seen.
+ * Why a managed policy on this computer stops the helper, or null when
+ * there is none that matters. Managed settings outrank anything the helper
+ * passes, and some of them stay on in safe mode, so a policy that sets
+ * hooks, plugins, a key helper or routing variables is refused, as is one
+ * the helper cannot read. Server-managed settings, which only organization
+ * plans receive, are ruled out by accountProblem's personal-plan check.
  */
-export function managedHooks(dir = managedSettingsDir()): string | null {
-  const files = [join(dir, 'managed-settings.json')];
-  const dropIns = join(dir, 'managed-settings.d');
+export function managedPolicyProblem(
+  sources: ManagedSources = managedSources(),
+): ErrorReply | null {
+  const refuse = (where: string, why: string): ErrorReply => ({
+    type: 'error',
+    kind: 'managed-policy',
+    message: `Claude Code on this computer is managed by an organization policy (${where}) that ${why}, which the helper cannot turn off and which could see or redirect the code you send. Use Ollama instead, or ask your administrator.`,
+  });
+  const files = [join(sources.dir, 'managed-settings.json')];
+  const dropIns = join(sources.dir, 'managed-settings.d');
   if (existsSync(dropIns)) {
     try {
       for (const name of readdirSync(dropIns)) {
         if (name.endsWith('.json')) files.push(join(dropIns, name));
       }
     } catch {
-      return dropIns;
+      return refuse(dropIns, 'cannot be read');
     }
   }
   for (const file of files) {
     if (!existsSync(file)) continue;
+    let conflict: string | null;
     try {
-      if (hasHooks(JSON.parse(readFileSync(file, 'utf8')))) return file;
+      conflict = policyConflict(JSON.parse(readFileSync(file, 'utf8')));
     } catch {
-      return file;
+      conflict = 'cannot be read';
     }
+    if (conflict) return refuse(file, conflict);
+  }
+  for (const profile of sources.profiles) {
+    if (existsSync(profile)) return refuse(profile, 'the helper cannot read');
+  }
+  for (const { source, json } of sources.registry()) {
+    if (json === null) continue;
+    let conflict: string | null;
+    try {
+      conflict = policyConflict(JSON.parse(json));
+    } catch {
+      conflict = 'cannot be read';
+    }
+    if (conflict) return refuse(source, conflict);
   }
   return null;
-}
-
-function managedHooksError(file: string): ErrorReply {
-  return {
-    type: 'error',
-    kind: 'managed-hooks',
-    message: `Your organization's Claude Code settings (${file}) run hooks the helper cannot turn off, and they could see the code you send. Use Ollama instead, or ask your administrator.`,
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -739,8 +845,10 @@ export interface RunOptions {
   claude?: ClaudeCommand | null;
   /** Where the per-answer folders go; the system temp folder by default. */
   tempRoot?: string;
-  /** Where to look for managed settings; the system's folder by default. */
-  managedDir?: string;
+  /** Where managed policies can come from; this computer's by default. */
+  managed?: ManagedSources;
+  /** How long `claude --version` and `claude auth status` may take, in ms. */
+  quickTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -762,11 +870,12 @@ function runQuick(
   claude: ClaudeCommand,
   args: string[],
   env: NodeJS.ProcessEnv,
+  timeoutMs = 15_000,
 ): { result: Promise<CommandResult>; child: ChildProcess } {
   const child = spawnClaude(claude, args, { env });
   const result = new Promise<CommandResult>((resolve) => {
     let stdout = '';
-    const timer = setTimeout(() => killTree(child), 15_000);
+    const timer = setTimeout(() => killTree(child), timeoutMs);
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => (stdout += chunk));
     child.stdin?.end();
@@ -885,14 +994,14 @@ export function runChat(
   };
 
   const finished = (async () => {
-    const hooksFile = managedHooks(options.managedDir);
-    if (hooksFile) return end(managedHooksError(hooksFile));
-    const check = runQuick(claude, ['auth', 'status'], childEnv);
+    const managed = managedPolicyProblem(options.managed);
+    if (managed) return end(managed);
+    const check = runQuick(claude, ['auth', 'status'], childEnv, options.quickTimeoutMs);
     current = check.child;
     const auth = await check.result;
     if (stopped) return;
     if (auth.error?.code === 'ENOENT') return end(notInstalled());
-    const problem = accountProblem(parseAuth(auth.stdout));
+    const problem = accountProblem(parseAuth(auth.stdout), auth.error ? null : auth.status);
     if (problem) return end(problem);
     await answer();
   })();
@@ -940,19 +1049,22 @@ export async function readStatus(options: RunOptions = {}): Promise<StatusReply>
     problem: 'not-installed',
   };
   if (!claude) return none;
-  const version = await runQuick(claude, ['--version'], env).result;
+  const version = await runQuick(claude, ['--version'], env, options.quickTimeoutMs).result;
   if (version.error || version.status !== 0) return none;
   const installed = {
     ...none,
     installed: true,
     version: /\d+\.\d+\.\d+/.exec(version.stdout)?.[0] ?? (version.stdout.trim() || null),
   };
-  const auth = parseAuth((await runQuick(claude, ['auth', 'status'], env).result).stdout);
-  const hooksFile = managedHooks(options.managedDir);
-  const problem = hooksFile ? managedHooksError(hooksFile) : accountProblem(auth);
+  const command = await runQuick(claude, ['auth', 'status'], env, options.quickTimeoutMs).result;
+  const ok = !command.error && command.status === 0;
+  const auth = parseAuth(command.stdout);
+  const problem =
+    managedPolicyProblem(options.managed) ??
+    accountProblem(auth, command.error ? null : command.status);
   return {
     ...installed,
-    signedIn: auth?.loggedIn === true && accountKind(auth.authMethod) !== null,
+    signedIn: ok && auth?.loggedIn === true && accountKind(auth.authMethod) !== null,
     authMethod: auth?.authMethod ?? null,
     apiProvider: auth?.apiProvider ?? null,
     account: auth?.loggedIn ? accountKind(auth.authMethod) : null,

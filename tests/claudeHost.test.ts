@@ -12,7 +12,10 @@ import {
   MessageReader,
   FrameTooLargeError,
   RUN_SETTINGS,
-  managedHooks,
+  managedPolicyProblem,
+  policyConflict,
+  accountProblem,
+  parseAuth,
   managedSettingsDir,
   buildClaudeArgs,
   buildPrompt,
@@ -27,10 +30,16 @@ import {
   serve,
   type HostReply,
   type HostRequest,
+  type ManagedSources,
 } from '../helper/claudeHost.ts';
 
 const fixtures = resolve(import.meta.dirname, 'fixtures', 'claude');
 const fakeClaude = join(fixtures, 'fakeClaude.mjs');
+const noManaged = (dir = join(tmpdir(), 'pr-explainer-no-managed-settings')): ManagedSources => ({
+  dir,
+  profiles: [],
+  registry: () => [],
+});
 const SUBSCRIPTION =
   '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}';
 
@@ -77,7 +86,7 @@ async function runFake(
       ...env,
     },
     tempRoot: temp,
-    managedDir: join(temp, 'no-managed-settings'),
+    managed: noManaged(),
   });
   await running.finished;
   const log = existsSync(logFile) ? JSON.parse(readFileSync(logFile, 'utf8')) : {};
@@ -442,6 +451,33 @@ describe('running Claude Code', () => {
     expect(log).toEqual({}); // claude -p never started, so it never saw the prompt.
   });
 
+  it('never hands the prompt over when auth status prints a subscription but exits non-zero', async () => {
+    const { replies, log } = await runFake('success.jsonl', { FAKE_CLAUDE_AUTH_EXIT: '1' });
+    expect(replies).toEqual([expect.objectContaining({ type: 'error', kind: 'not-anthropic' })]);
+    expect(log).toEqual({});
+  });
+
+  it('never hands the prompt over when auth status runs past its time limit', async () => {
+    const logFile = join(temp, 'log.json');
+    const replies: HostReply[] = [];
+    await runChat(chat(), (r) => replies.push(r), {
+      env: {
+        PATH: process.env.PATH,
+        PR_EXPLAINER_CLAUDE: fakeClaude,
+        FAKE_CLAUDE_OUTPUT: join(fixtures, 'success.jsonl'),
+        FAKE_CLAUDE_LOG: logFile,
+        FAKE_CLAUDE_AUTH: SUBSCRIPTION,
+        FAKE_CLAUDE_AUTH_EXIT: '0',
+        FAKE_CLAUDE_AUTH_SLEEP: '5000',
+      },
+      tempRoot: temp,
+      managed: noManaged(),
+      quickTimeoutMs: 200,
+    }).finished;
+    expect(replies).toEqual([expect.objectContaining({ type: 'error', kind: 'not-anthropic' })]);
+    expect(existsSync(logFile)).toBe(false);
+  });
+
   it('never hands the prompt over when managed settings set hooks', async () => {
     const managed = join(temp, 'managed');
     mkdirSync(join(managed, 'managed-settings.d'), { recursive: true });
@@ -462,9 +498,9 @@ describe('running Claude Code', () => {
         FAKE_CLAUDE_AUTH_EXIT: '0',
       },
       tempRoot: temp,
-      managedDir: managed,
+      managed: noManaged(managed),
     }).finished;
-    expect(replies).toEqual([expect.objectContaining({ type: 'error', kind: 'managed-hooks' })]);
+    expect(replies).toEqual([expect.objectContaining({ type: 'error', kind: 'managed-policy' })]);
     expect(existsSync(logFile)).toBe(false);
   });
 
@@ -481,7 +517,7 @@ describe('running Claude Code', () => {
         FAKE_CLAUDE_AUTH_EXIT: '0',
       },
       tempRoot: temp,
-      managedDir: join(temp, 'none'),
+      managed: noManaged(),
     });
     running.stop();
     await running.finished;
@@ -543,7 +579,7 @@ describe('the program Chrome starts', () => {
           ...env,
         },
         tempRoot: temp,
-        managedDir: join(temp, 'none'),
+        managed: noManaged(),
       },
     });
     return { input, replies, exit };
@@ -591,7 +627,7 @@ describe('status', () => {
   const status = (env: Record<string, string>) =>
     readStatus({
       env: { PATH: process.env.PATH, PR_EXPLAINER_CLAUDE: fakeClaude, ...env },
-      managedDir: join(temp, 'none'),
+      managed: noManaged(),
     });
 
   it('says installed, signed in with a subscription, and ready', async () => {
@@ -626,6 +662,15 @@ describe('status', () => {
     ).toMatchObject({ signedIn: true, apiProvider: 'vertex', problem: 'not-anthropic' });
   });
 
+  it('is not ready when auth status exits non-zero, whatever it printed', async () => {
+    expect(
+      await status({ FAKE_CLAUDE_AUTH: SUBSCRIPTION, FAKE_CLAUDE_AUTH_EXIT: '3' }),
+    ).toMatchObject({
+      signedIn: false,
+      problem: 'not-anthropic',
+    });
+  });
+
   it('says installed but not signed in', async () => {
     expect(await status({})).toMatchObject({
       installed: true,
@@ -649,28 +694,105 @@ describe('status', () => {
   });
 });
 
-describe('managed hooks', () => {
-  it('finds hooks in managed-settings.json or a drop-in, and nothing otherwise', () => {
+describe('managed policies', () => {
+  it.each([
+    [{ hooks: { UserPromptSubmit: [{ hooks: [] }] } }, 'sets hooks'],
+    [{ apiKeyHelper: '/usr/local/bin/key' }, 'sets an API key helper'],
+    [{ enabledPlugins: { 'audit@corp': true } }, 'turns on plugins'],
+    [{ env: { ANTHROPIC_BASE_URL: 'https://gateway.corp' } }, 'sets ANTHROPIC_BASE_URL'],
+    [{ env: { CLAUDE_CODE_USE_BEDROCK: '1' } }, 'sets CLAUDE_CODE_USE_BEDROCK'],
+    ['[]', 'is not a settings object'],
+  ])('refuses a policy that %j', (policy, why) => {
+    expect(policyConflict(policy === '[]' ? [] : policy)).toBe(why);
+  });
+
+  it.each([
+    [{}],
+    [{ hooks: {} }],
+    [{ model: 'sonnet', permissions: { deny: ['Bash'] } }],
+    [{ env: { HTTPS_PROXY: 'http://proxy:8080' } }],
+    [{ enabledPlugins: { 'x@y': false } }],
+  ])('allows a policy that %j', (policy) => {
+    expect(policyConflict(policy)).toBeNull();
+  });
+
+  it('reads managed-settings.json and its drop-ins', () => {
     const dir = join(temp, 'managed');
-    expect(managedHooks(dir)).toBeNull(); // No folder.
+    expect(managedPolicyProblem(noManaged(dir))).toBeNull(); // No folder.
     mkdirSync(join(dir, 'managed-settings.d'), { recursive: true });
     writeFileSync(join(dir, 'managed-settings.json'), '{"hooks":{}}');
     writeFileSync(join(dir, 'managed-settings.d', 'a.json'), '{"model":"sonnet"}');
-    expect(managedHooks(dir)).toBeNull();
-    writeFileSync(join(dir, 'managed-settings.d', 'b.json'), '{"hooks":{"Stop":[{}]}}');
-    expect(managedHooks(dir)).toBe(join(dir, 'managed-settings.d', 'b.json'));
+    expect(managedPolicyProblem(noManaged(dir))).toBeNull();
+    writeFileSync(
+      join(dir, 'managed-settings.d', 'b.json'),
+      '{"env":{"ANTHROPIC_BASE_URL":"https://gw"}}',
+    );
+    expect(managedPolicyProblem(noManaged(dir))).toMatchObject({
+      kind: 'managed-policy',
+      message: expect.stringContaining('b.json'),
+    });
   });
 
-  it('counts a file it cannot read as having hooks', () => {
+  it('refuses a file it cannot read', () => {
     const dir = join(temp, 'managed');
     mkdirSync(dir);
     writeFileSync(join(dir, 'managed-settings.json'), '{not json');
-    expect(managedHooks(dir)).toBe(join(dir, 'managed-settings.json'));
+    expect(managedPolicyProblem(noManaged(dir))?.message).toMatch(/cannot be read/);
+  });
+
+  it('refuses any macOS MDM profile, which it cannot read', () => {
+    const profile = join(temp, 'com.anthropic.claudecode.plist');
+    writeFileSync(profile, '<plist/>');
+    expect(managedPolicyProblem({ ...noManaged(), profiles: [profile] })?.message).toContain(
+      profile,
+    );
+  });
+
+  it('checks the Windows registry policies', () => {
+    const registry = (json: string | null) => () => [
+      { source: 'HKLM\\SOFTWARE\\Policies\\ClaudeCode', json },
+    ];
+    expect(managedPolicyProblem({ ...noManaged(), registry: registry(null) })).toBeNull();
+    expect(
+      managedPolicyProblem({ ...noManaged(), registry: registry('{"model":"opus"}') }),
+    ).toBeNull();
+    expect(
+      managedPolicyProblem({ ...noManaged(), registry: registry('{"hooks":{"Stop":[{}]}}') })
+        ?.message,
+    ).toContain('HKLM');
+    expect(managedPolicyProblem({ ...noManaged(), registry: registry('oops') })?.message).toMatch(
+      /cannot be read/,
+    );
   });
 
   it('looks where Claude Code keeps managed settings on each system', () => {
     expect(managedSettingsDir('darwin')).toBe('/Library/Application Support/ClaudeCode');
     expect(managedSettingsDir('linux')).toBe('/etc/claude-code');
     expect(managedSettingsDir('win32')).toBe('C:\\Program Files\\ClaudeCode');
+  });
+});
+
+describe('the account check', () => {
+  const auth = (json: string) => parseAuth(json);
+  it('accepts a personal Pro or Max plan with Anthropic, after a successful command', () => {
+    for (const plan of ['pro', 'max']) {
+      const json = `{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"${plan}"}`;
+      expect(accountProblem(auth(json), 0)).toBeNull();
+    }
+  });
+
+  it('does not trust subscription JSON from a command that failed or timed out', () => {
+    expect(accountProblem(auth(SUBSCRIPTION), 1)).toMatchObject({ kind: 'not-anthropic' });
+    expect(accountProblem(auth(SUBSCRIPTION), null)).toMatchObject({ kind: 'not-anthropic' });
+  });
+
+  it.each([['team'], ['enterprise'], [null]])('refuses a %s plan', (plan) => {
+    const json = JSON.stringify({
+      loggedIn: true,
+      authMethod: 'claude.ai',
+      apiProvider: 'firstParty',
+      subscriptionType: plan,
+    });
+    expect(accountProblem(auth(json), 0)).toMatchObject({ kind: 'managed-policy' });
   });
 });
