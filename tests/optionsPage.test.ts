@@ -36,7 +36,6 @@ const SAVED: Settings = {
   chatModel: '',
   claudeModel: 'haiku',
   claudeChatModel: 'sonnet',
-  claudeAccepted: false,
   chatOpensIn: 'page',
   temperature: 0.4,
   maxResponseTokens: 512,
@@ -91,8 +90,10 @@ function fakeDeps(
   kept: Measurement[] = [],
   rated: Rating[] = [],
   claudeClient: LlmClient = fakeClient(),
+  consented = false,
 ) {
   let stored = { ...saved };
+  let consent = consented;
   let measured = [...kept];
   const deps = {
     getSettings: vi.fn(async () => ({ ...stored })),
@@ -115,6 +116,10 @@ function fakeDeps(
       return [...measured];
     }),
     claude: {
+      consent: vi.fn<OptionsPageDeps['claude']['consent']>(async () => consent),
+      accept: vi.fn<OptionsPageDeps['claude']['accept']>(async () => {
+        consent = true;
+      }),
       status: vi.fn<OptionsPageDeps['claude']['status']>(async () => READY),
       client: vi.fn<OptionsPageDeps['claude']['client']>(() => claudeClient),
     },
@@ -911,7 +916,6 @@ describe('options page', () => {
       chatModel: '',
       claudeModel: 'haiku',
       claudeChatModel: 'sonnet',
-      claudeAccepted: false,
       chatOpensIn: 'page',
       temperature: 1.5,
       maxResponseTokens: 2048,
@@ -1949,7 +1953,10 @@ describe('options page Claude (PR 12.3)', () => {
   const server = () => $<HTMLSelectElement>('modelServer');
   const notice = () => $('claude-notice');
   const panel = () => $('claude-panel');
-  const ACCEPTED: Settings = { ...SAVED, modelServer: 'claude', claudeAccepted: true };
+  const ON_CLAUDE: Settings = { ...SAVED, modelServer: 'claude' };
+  // Claude picked, with Use Claude pressed on this computer.
+  const accepted = (saved: Settings = ON_CLAUDE, claude: LlmClient = fakeClient()) =>
+    fakeDeps(fakeClient(), saved, [], [], claude, true);
   const pick = async (value: string) => {
     server().value = value;
     server().dispatchEvent(new Event('input', { bubbles: true }));
@@ -1982,6 +1989,9 @@ describe('options page Claude (PR 12.3)', () => {
       'sent to Anthropic',
       'private repositories',
       "the PR's title and description",
+      'your chat questions',
+      'the conversation so far',
+      'Explain on hover and Explain ahead are off',
       'privacy settings',
       'usage limits',
       'personal Claude Pro or Max plan',
@@ -2037,10 +2047,11 @@ describe('options page Claude (PR 12.3)', () => {
     $<HTMLButtonElement>('claude-accept').click();
     await flush();
 
-    expect(deps.saveSettings).toHaveBeenCalledWith({ modelServer: 'claude', claudeAccepted: true });
+    expect(deps.claude.accept).toHaveBeenCalledTimes(1);
+    expect(deps.saveSettings).toHaveBeenCalledWith({ modelServer: 'claude' });
+    expect(await deps.claude.consent()).toBe(true);
     expect(await deps.getSettings()).toMatchObject({
       modelServer: 'claude',
-      claudeAccepted: true,
       // The Ollama model stays saved.
       model: 'qwen2.5-coder:7b',
     });
@@ -2054,7 +2065,7 @@ describe('options page Claude (PR 12.3)', () => {
   });
 
   it('shows no notice once it has been accepted', async () => {
-    const deps = fakeDeps(fakeClient(), { ...ACCEPTED, modelServer: 'ollama' });
+    const deps = accepted({ ...SAVED, modelServer: 'ollama' });
     await initOptionsPage(document, deps);
     await pick('claude');
     expect(notice().hidden).toBe(true);
@@ -2085,7 +2096,7 @@ describe('options page Claude (PR 12.3)', () => {
     ],
     ['managed-policy', {}, 'Your organization manages Claude Code', 'personal Pro or Max plan'],
   ] as const)('says when it is %s, with the fix', async (problem, more, says, fix) => {
-    const deps = fakeDeps(fakeClient(), ACCEPTED);
+    const deps = accepted();
     deps.claude.status.mockResolvedValue({ ...READY, ...more, problem });
     await initOptionsPage(document, deps);
     expect(panel().dataset.state).toBe('problem');
@@ -2094,7 +2105,7 @@ describe('options page Claude (PR 12.3)', () => {
   });
 
   it('says when the helper is not installed, with the command, and checks again', async () => {
-    const deps = fakeDeps(fakeClient(), ACCEPTED);
+    const deps = accepted();
     deps.claude.status.mockRejectedValueOnce(
       new LlmError('helper-missing', 'The Claude Code helper is not installed.'),
     );
@@ -2112,7 +2123,7 @@ describe('options page Claude (PR 12.3)', () => {
   });
 
   it('shows the Claude model dropdowns with Haiku and Sonnet by default, and a line on each', async () => {
-    await initOptionsPage(document, fakeDeps(fakeClient(), ACCEPTED));
+    await initOptionsPage(document, accepted());
     const model = $<HTMLSelectElement>('claudeModel');
     const chat = $<HTMLSelectElement>('claudeChatModel');
     expect([...model.options].map((o) => o.textContent)).toEqual([
@@ -2131,9 +2142,9 @@ describe('options page Claude (PR 12.3)', () => {
   });
 
   it('hides the Ollama-only parts while Claude is picked, and shows them again for Ollama', async () => {
-    await initOptionsPage(document, fakeDeps(fakeClient(), ACCEPTED));
+    await initOptionsPage(document, accepted());
     expect(shown('[data-ollama-only]').every((s) => !s)).toBe(true);
-    expect(shown('[data-claude-only]')).toEqual([true, true]);
+    expect(shown('[data-claude-only]').every(Boolean)).toBe(true);
     for (const id of ['llmUrl', 'keepAliveMinutes', 'speed-test', 'measure']) {
       expect($(id).closest('[data-ollama-only]')).not.toBeNull();
     }
@@ -2144,12 +2155,12 @@ describe('options page Claude (PR 12.3)', () => {
 
     await pick('ollama');
     expect(shown('[data-ollama-only]').every(Boolean)).toBe(true);
-    expect(shown('[data-claude-only]')).toEqual([false, false]);
+    expect(shown('[data-claude-only]').some(Boolean)).toBe(false);
     expect(panel().hidden).toBe(true);
   });
 
   it('saves the Claude models with Save, keeping the Ollama models', async () => {
-    const deps = fakeDeps(fakeClient(), { ...ACCEPTED, chatModel: 'llama3.2:3b' });
+    const deps = accepted({ ...ON_CLAUDE, chatModel: 'llama3.2:3b' });
     const page = await initOptionsPage(document, deps);
     $<HTMLSelectElement>('claudeModel').value = 'opus';
     $<HTMLSelectElement>('claudeChatModel').value = 'haiku';
@@ -2158,7 +2169,6 @@ describe('options page Claude (PR 12.3)', () => {
       modelServer: 'claude',
       claudeModel: 'opus',
       claudeChatModel: 'haiku',
-      claudeAccepted: true,
       model: 'qwen2.5-coder:7b',
       chatModel: 'llama3.2:3b',
     });
@@ -2166,7 +2176,7 @@ describe('options page Claude (PR 12.3)', () => {
 
   it('does not ask Ollama for anything while Claude is picked', async () => {
     const ollama = fakeClient();
-    const deps = fakeDeps(ollama, ACCEPTED);
+    const deps = fakeDeps(ollama, ON_CLAUDE, [], [], fakeClient(), true);
     await initOptionsPage(document, deps);
     await flush();
     expect(deps.createClient).not.toHaveBeenCalled();
@@ -2178,7 +2188,7 @@ describe('options page Claude (PR 12.3)', () => {
     const claude = fakeClient({
       chat: vi.fn(async () => ({ content: 'OK', model: 'claude-opus-5-6' })),
     });
-    const deps = fakeDeps(fakeClient(), ACCEPTED, [], [], claude);
+    const deps = accepted(ON_CLAUDE, claude);
     const page = await initOptionsPage(document, deps);
     $<HTMLSelectElement>('claudeModel').value = 'opus';
     await page.testConnection();
@@ -2196,7 +2206,7 @@ describe('options page Claude (PR 12.3)', () => {
         throw new LlmError('claude-signed-out', 'Claude Code is not signed in.');
       }),
     });
-    const page = await initOptionsPage(document, fakeDeps(fakeClient(), ACCEPTED, [], [], claude));
+    const page = await initOptionsPage(document, accepted(ON_CLAUDE, claude));
     await page.testConnection();
     expect(text('test-status')).toContain('Test failed. Claude Code is not signed in.');
     expect(document.querySelector('#test-status code')?.textContent).toBe('claude auth login');
@@ -2209,5 +2219,89 @@ describe('options page Claude (PR 12.3)', () => {
     await page.testConnection();
     expect(claude.chat).not.toHaveBeenCalled();
     expect(text('test-status')).toBe('Press Use Claude first.');
+  });
+
+  it('shows the notice when Claude was synced from another computer but not accepted on this one (review on #88)', async () => {
+    const deps = fakeDeps(fakeClient(), ON_CLAUDE);
+    await initOptionsPage(document, deps);
+    expect(server().value).toBe('claude');
+    expect(notice().hidden).toBe(false);
+    expect(panel().hidden).toBe(true);
+    expect(deps.claude.status).not.toHaveBeenCalled();
+
+    $<HTMLButtonElement>('claude-accept').click();
+    await flush();
+    expect(deps.claude.accept).toHaveBeenCalledTimes(1);
+    expect(panel().dataset.state).toBe('ready');
+  });
+
+  it('locks Model server, Cancel and Save while Use Claude saves (review on #88)', async () => {
+    const deps = fakeDeps(fakeClient());
+    let finish!: () => void;
+    deps.claude.accept.mockImplementationOnce(() => new Promise<void>((done) => (finish = done)));
+    const page = await initOptionsPage(document, deps);
+    await pick('claude');
+    const accepting = page.acceptClaude();
+    for (const id of ['modelServer', 'claude-accept', 'claude-cancel', 'save', 'save-top']) {
+      expect($<HTMLButtonElement>(id).disabled).toBe(true);
+    }
+    // Cancel and Save do nothing until it is done.
+    await page.cancelClaude();
+    await page.save();
+    expect(server().value).toBe('claude');
+    expect(deps.saveSettings).not.toHaveBeenCalled();
+
+    finish();
+    await accepting;
+    expect(deps.saveSettings).toHaveBeenCalledWith({ modelServer: 'claude' });
+    expect(server().value).toBe('claude');
+    for (const id of ['modelServer', 'claude-cancel', 'save', 'save-top']) {
+      expect($<HTMLButtonElement>(id).disabled).toBe(false);
+    }
+  });
+
+  it('saves a Claude model even with invalid Ollama fields left hidden, keeping the saved ones (review on #88)', async () => {
+    const deps = fakeDeps(fakeClient());
+    const page = await initOptionsPage(document, deps);
+    $<HTMLInputElement>('llmUrl').value = 'http://example.com:11434';
+    $<HTMLInputElement>('contextTokens').value = '12';
+    $<HTMLInputElement>('keepAliveMinutes').value = '';
+    await pick('claude');
+    await page.acceptClaude();
+    $<HTMLSelectElement>('claudeModel').value = 'sonnet';
+    await page.save();
+
+    expect(text('save-status')).toBe('Saved.');
+    expect(deps.saveSettings).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ llmUrl: expect.anything() }),
+    );
+    expect(await deps.getSettings()).toMatchObject({
+      modelServer: 'claude',
+      claudeModel: 'sonnet',
+      llmUrl: 'http://localhost:11434',
+      contextTokens: 0,
+      keepAliveMinutes: 30,
+    });
+    // The hidden fields show the saved values again.
+    expect($<HTMLInputElement>('llmUrl').value).toBe('http://localhost:11434');
+    expect($<HTMLInputElement>('keepAliveMinutes').value).toBe('30');
+    expect(errorFor('llmUrl')).toBe('');
+  });
+
+  it('turns Explain on hover and Explain ahead off while Claude is picked, keeping them for Ollama (review on #88)', async () => {
+    const deps = accepted({ ...ON_CLAUDE, explainOnHover: true, explainAhead: 'pr' });
+    const page = await initOptionsPage(document, deps);
+    expect($<HTMLInputElement>('explainOnHover').disabled).toBe(true);
+    expect($<HTMLSelectElement>('explainAhead').disabled).toBe(true);
+    expect($('claude-hover-note').hidden).toBe(false);
+    expect(text('claude-ahead-note')).toContain('only lines you click are sent to Anthropic');
+
+    await page.save();
+    expect(await deps.getSettings()).toMatchObject({ explainOnHover: true, explainAhead: 'pr' });
+
+    await pick('ollama');
+    expect($<HTMLInputElement>('explainOnHover').disabled).toBe(false);
+    expect($<HTMLSelectElement>('explainAhead').disabled).toBe(false);
+    expect($('claude-hover-note').hidden).toBe(true);
   });
 });

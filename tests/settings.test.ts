@@ -20,6 +20,10 @@ import {
   validateSettings,
   type Settings,
   type StorageAreaLike,
+  backgroundAllowed,
+  CLAUDE_CONSENT_KEY,
+  claudeConsentOf,
+  saveClaudeConsent,
 } from '../src/settings';
 import {
   DEFAULT_SKIP_PATTERNS as CONTENT_SKIP_PATTERNS,
@@ -162,19 +166,18 @@ describe('settings', () => {
       const claude = {
         ...DEFAULT_SETTINGS,
         modelServer: 'claude' as const,
-        claudeAccepted: true,
         model: 'qwen2.5-coder:7b',
         chatModel: 'qwen2.5-coder:14b',
         contextTokens: 8192,
       };
-      const used = serverSettings(claude);
+      const used = serverSettings(claude, true);
       expect(used).toEqual({ ...claude, model: 'haiku', chatModel: 'sonnet', contextTokens: 0 });
       expect(chatSettings(used).model).toBe('sonnet');
       expect(
-        serverSettings({ ...claude, claudeModel: 'opus', claudeChatModel: 'haiku' }),
+        serverSettings({ ...claude, claudeModel: 'opus', claudeChatModel: 'haiku' }, true),
       ).toMatchObject({ model: 'opus', chatModel: 'haiku' });
       // The Ollama models are still there for when Ollama is picked again.
-      expect(serverSettings({ ...claude, modelServer: 'ollama' })).toMatchObject({
+      expect(serverSettings({ ...claude, modelServer: 'ollama' }, true)).toMatchObject({
         model: 'qwen2.5-coder:7b',
         chatModel: 'qwen2.5-coder:14b',
       });
@@ -184,7 +187,6 @@ describe('settings', () => {
       expect(DEFAULT_SETTINGS).toMatchObject({
         claudeModel: 'haiku',
         claudeChatModel: 'sonnet',
-        claudeAccepted: false,
       });
     });
 
@@ -210,18 +212,40 @@ describe('settings', () => {
       });
     });
 
-    it('does not use Claude until its notice is accepted (PR 12.3)', async () => {
-      const notAccepted = { ...DEFAULT_SETTINGS, modelServer: 'claude' as const };
-      expect(serverSettings(notAccepted)).toEqual({ ...notAccepted, modelServer: 'ollama' });
-      const storage = fakeStorage();
-      await saveSettings({ modelServer: 'claude', claudeAccepted: true }, storage);
-      const saved = await getSettings(storage);
-      expect(saved.claudeAccepted).toBe(true);
-      expect(serverSettings(saved).modelServer).toBe('claude');
-      await expectRejectedFields(
-        saveSettings({ claudeAccepted: 'yes' as unknown as boolean }, storage),
-        ['claudeAccepted'],
-      );
+    it('does not use Claude until its notice is accepted on this computer (PR 12.3)', async () => {
+      const onClaude = { ...DEFAULT_SETTINGS, modelServer: 'claude' as const };
+      expect(serverSettings(onClaude)).toEqual({ ...onClaude, modelServer: 'ollama' });
+      expect(serverSettings(onClaude, false).modelServer).toBe('ollama');
+      expect(serverSettings(onClaude, true).modelServer).toBe('claude');
+    });
+
+    it('keeps the consent on this computer, not in the synced settings (review on #88)', async () => {
+      // Model server on Claude, synced from a computer where it was accepted.
+      const sync = fakeStorage({ [storageKey('modelServer')]: 'claude' });
+      const local = fakeStorage();
+      const settings = await getSettings(sync);
+      expect(settings.modelServer).toBe('claude');
+      expect(await claudeConsentOf(local)).toBe(false);
+      expect(serverSettings(settings, await claudeConsentOf(local)).modelServer).toBe('ollama');
+
+      await saveClaudeConsent(local);
+      expect(local.data).toEqual({ [CLAUDE_CONSENT_KEY]: true });
+      expect(sync.data).toEqual({ [storageKey('modelServer')]: 'claude' });
+      expect(serverSettings(settings, await claudeConsentOf(local)).modelServer).toBe('claude');
+      // Only true counts.
+      expect(await claudeConsentOf(fakeStorage({ [CLAUDE_CONSENT_KEY]: 'yes' }))).toBe(false);
+      // Not a setting, so it cannot be synced by a save.
+      expect(Object.keys(DEFAULT_SETTINGS)).not.toContain('claudeConsent');
+    });
+
+    it('lets only clicks run with Claude (review on #88)', () => {
+      const claude = { modelServer: 'claude' as const };
+      expect(backgroundAllowed(claude, 'click')).toBe(true);
+      for (const priority of ['hovered', 'on-screen', 'near-screen', 'rest']) {
+        expect(backgroundAllowed(claude, priority)).toBe(false);
+        expect(backgroundAllowed({ modelServer: 'ollama' }, priority)).toBe(true);
+        expect(backgroundAllowed({ modelServer: 'chrome' }, priority)).toBe(true);
+      }
     });
   });
 
@@ -284,7 +308,6 @@ describe('settings', () => {
         // sent until the notice is accepted (PR 12.3).
         claudeModel: 'haiku',
         claudeChatModel: 'sonnet',
-        claudeAccepted: false,
         chatOpensIn: 'page',
         temperature: 0.2,
         // One sentence per section arrives sooner (PR 8.4, PR 9.8).
@@ -348,7 +371,6 @@ describe('settings', () => {
         chatModel: 'qwen2.5-coder:7b',
         claudeModel: 'opus' as const,
         claudeChatModel: 'opus' as const,
-        claudeAccepted: true,
         chatOpensIn: 'page' as const,
         temperature: 0.7,
         maxResponseTokens: 2048,

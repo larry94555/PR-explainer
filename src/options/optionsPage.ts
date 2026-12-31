@@ -123,6 +123,10 @@ export interface OptionsPageDeps {
 }
 
 export interface ClaudePage {
+  /** Whether Use Claude was pressed on this computer (chrome.storage.local, never synced). */
+  consent(): Promise<boolean>;
+  /** Keeps this computer's Use Claude. */
+  accept(): Promise<void>;
   /** Claude Code's state from the helper's `status`; sends no prompt. */
   status(): Promise<StatusReply>;
   /** The client Test connection asks. */
@@ -255,7 +259,6 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     setChatModelOptions(null, settings.chatModel);
     claudeModelSelect.value = settings.claudeModel;
     claudeChatModelSelect.value = settings.claudeChatModel;
-    claudeAccepted = settings.claudeAccepted;
     showClaudeAbout();
     chatPlaceSelect.value = settings.chatOpensIn;
     temperatureInput.value = String(settings.temperature);
@@ -291,7 +294,6 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       chatModel: chatModelSelect.value,
       claudeModel: claudeModelSelect.value as ClaudeModel,
       claudeChatModel: claudeChatModelSelect.value as ClaudeModel,
-      claudeAccepted,
       chatOpensIn: chatPlaceSelect.value as Settings['chatOpensIn'],
       temperature: Number(temperatureInput.value),
       // An empty box becomes NaN so validation reports it instead of using 0.
@@ -436,6 +438,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
 
   async function save(): Promise<void> {
     // Claude is only saved through the notice's Use Claude (PR 12.3).
+    if (accepting) return;
     if (claudePending()) {
       showSaveStatus('Not saved. Press Use Claude to send code to Claude, or Cancel.', true);
       return;
@@ -444,7 +447,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     setSaving(true);
     const editsBefore = edits;
     try {
-      const saved = await deps.saveSettings(readForm());
+      const saved = await deps.saveSettings(applicable(readForm()));
       showIssues([]);
       // A change made while saving was not saved (review on #83): keep it in
       // the form, and keep saying so.
@@ -455,6 +458,8 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       lastSaved = saved;
       urlInput.value = saved.llmUrl;
       contextInput.value = saved.contextTokens > 0 ? String(saved.contextTokens) : '';
+      // With Claude, the hidden Ollama fields were not saved: show the saved ones again.
+      if (saved.modelServer === 'claude') fillOllamaFields(saved);
       showSaveStatus(SAVED_TEXT);
     } catch (error) {
       if (error instanceof SettingsValidationError) {
@@ -1032,6 +1037,10 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     for (const part of doc.querySelectorAll<HTMLElement>('[data-claude-only]')) {
       part.hidden = server !== 'claude';
     }
+    // With Claude only clicks send code (review on #88): the hover and
+    // Explain ahead settings stay as saved for Ollama, but cannot be changed here.
+    hoverInput.disabled = server === 'claude';
+    aheadSelect.disabled = server === 'claude';
     if (server !== 'claude') {
       claudeCheck++;
       claudeNotice.hidden = true;
@@ -1062,7 +1071,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
 
   // --- Claude (PR 12.3) ---
 
-  // Whether Use Claude has been pressed, now or before (Settings.claudeAccepted).
+  // Whether Use Claude has been pressed on this computer, now or before.
   let claudeAccepted = false;
   // Where Cancel puts Model server back to.
   let previousServer: Settings['modelServer'] = DEFAULT_SETTINGS.modelServer;
@@ -1074,8 +1083,51 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     return serverSelect.value === 'claude' && !claudeAccepted;
   }
 
+  // With Claude, the hidden Ollama-only fields are left out of a save, so
+  // a value there the user cannot see cannot stop it (review on #88); the
+  // saved Ollama settings stay as they were.
+  function applicable(values: Settings): Partial<Settings> {
+    if (values.modelServer !== 'claude') return values;
+    const update: Partial<Settings> = { ...values };
+    for (const field of OLLAMA_ONLY_FIELDS) delete update[field];
+    return update;
+  }
+
+  function fillOllamaFields(saved: Settings): void {
+    urlInput.value = saved.llmUrl;
+    setModelOptions(null, saved.model);
+    setChatModelOptions(null, saved.chatModel);
+    temperatureInput.value = String(saved.temperature);
+    temperatureValue.textContent = String(saved.temperature);
+    contextInput.value = saved.contextTokens > 0 ? String(saved.contextTokens) : '';
+    keepAliveInput.value = String(saved.keepAliveMinutes);
+    thinkInput.checked = saved.letModelThink;
+    showIssues([]);
+  }
+
   function formMatchesSaved(): boolean {
-    return JSON.stringify(readForm()) === JSON.stringify(lastSaved);
+    const shown = applicable(readForm());
+    const saved = Object.fromEntries(
+      Object.keys(shown).map((field) => [field, lastSaved[field as SettingsField]]),
+    );
+    return JSON.stringify(shown) === JSON.stringify(saved);
+  }
+
+  // While Use Claude saves, nothing else may change the choice (review on
+  // #88): Model server, Cancel, Save and Test connection wait.
+  let accepting = false;
+  function setAccepting(on: boolean): void {
+    accepting = on;
+    for (const control of [
+      serverSelect,
+      claudeAccept,
+      claudeCancel,
+      saveButton,
+      saveTopButton,
+      testButton,
+    ]) {
+      control.disabled = on;
+    }
   }
 
   // The line under each Claude model dropdown, about the one picked.
@@ -1115,22 +1167,26 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   }
 
   async function acceptClaude(): Promise<void> {
-    claudeAccept.disabled = true;
+    if (accepting || !claudePending()) return;
+    setAccepting(true);
     try {
-      lastSaved = await deps.saveSettings({ modelServer: 'claude', claudeAccepted: true });
+      // This computer's consent first: Model server alone, synced, never sends code.
+      await deps.claude.accept();
+      claudeAccepted = true;
+      lastSaved = await deps.saveSettings({ modelServer: 'claude' });
     } catch (error) {
       showSaveStatus(`Not saved: ${errorMessage(error)}`, true);
       return;
     } finally {
-      claudeAccept.disabled = false;
+      setAccepting(false);
     }
-    claudeAccepted = true;
     if (formMatchesSaved()) showSaveStatus(SAVED_TEXT);
     else showSaveStatus(UNSAVED_TEXT, true);
     await followServer();
   }
 
   async function cancelClaude(): Promise<void> {
+    if (accepting) return;
     serverSelect.value = previousServer;
     // Picking Claude marked the form unsaved; with it put back, only other
     // changes still are.
@@ -1210,6 +1266,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   }
   fillForm(settings);
   lastSaved = settings;
+  claudeAccepted = await deps.claude.consent().catch(() => false);
   await followServer();
   try {
     measurements = await deps.loadMeasurements();
@@ -1238,6 +1295,17 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     cancelClaude,
   };
 }
+
+/** The fields that apply to Ollama only, hidden and not saved while Claude is picked. */
+export const OLLAMA_ONLY_FIELDS: readonly SettingsField[] = [
+  'llmUrl',
+  'model',
+  'chatModel',
+  'temperature',
+  'contextTokens',
+  'keepAliveMinutes',
+  'letModelThink',
+];
 
 /** The line about each Claude model under Model and Chat model (PR 12.3). */
 export const CLAUDE_MODEL_ABOUT: Readonly<Record<ClaudeModel, string>> = Object.freeze({

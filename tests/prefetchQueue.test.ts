@@ -287,6 +287,34 @@ describe('paused on battery (PR 11.3)', () => {
     expect(env.live().map((r) => r.payload)).toEqual(['a']);
   });
 
+  it('tells each run its priority, so a background job a click joined runs as a click (review on #88)', () => {
+    const priorities: JobPriority[] = [];
+    const env = setup({
+      run: (_payload, options) => {
+        priorities.push(options.priority);
+        return new Promise(() => {});
+      },
+    });
+    // Model server on Claude: background work waits.
+    env.queue.setPaused(true, 'claude');
+    void env.queue.add(env.job('hovered line', 'hovered'));
+    void env.queue.add(env.job('ahead line', 'on-screen'));
+    expect(priorities).toEqual([]);
+    void env.queue.add(env.job('hovered line', 'click'));
+    expect(priorities).toEqual(['click']);
+  });
+
+  it('keeps the Claude pause apart from the battery and Ollama pauses (review on #88)', () => {
+    const env = setup();
+    env.queue.setPaused(true, 'claude');
+    env.queue.setPaused(false, 'ollama');
+    env.queue.setPaused(false, 'battery');
+    void env.queue.add(env.job('a'));
+    expect(env.live()).toEqual([]);
+    env.queue.setPaused(false, 'claude');
+    expect(env.live().map((r) => r.payload)).toEqual(['a']);
+  });
+
   it('is not paused by default (Keep going never calls setPaused)', () => {
     const env = setup();
     void env.queue.add(env.job('a'));

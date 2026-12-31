@@ -24,7 +24,7 @@ export interface Settings {
    * the user's own Claude Code (src/llm/claudeCodeClient.ts), picked on the
    * settings page from PR 12.3. With `chrome` or `claude`, the service
    * worker reads the settings through serverSettings, and `claude` is used
-   * only once claudeAccepted is set.
+   * only once this computer's Claude notice was accepted (claudeConsentOf).
    */
   modelServer: ModelServer;
   /** Base URL of the LLM server, for example the Ollama default. */
@@ -46,12 +46,6 @@ export interface Settings {
   claudeModel: ClaudeModel;
   /** The Claude model chat questions use (PR 12.3): `sonnet` by default. */
   claudeChatModel: ClaudeModel;
-  /**
-   * Whether the user pressed Use Claude on the settings page's notice
-   * (PR 12.3), which says that the code they click is sent to Anthropic.
-   * Until then, nothing goes to Claude, even with Model server on Claude.
-   */
-  claudeAccepted: boolean;
   /**
    * Chat opens in (PR 11.8): `page` (the default from PR 11.14) is the panel
    * that floats over the bottom right of the page (PR 5.2); `sidepanel` shows
@@ -209,7 +203,6 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   chatModel: '',
   claudeModel: 'haiku',
   claudeChatModel: 'sonnet',
-  claudeAccepted: false,
   chatOpensIn: 'page',
   temperature: 0.2,
   maxResponseTokens: 120,
@@ -268,8 +261,8 @@ export function chatSettings(settings: Settings): Settings {
  * it. Anything else is unchanged, so the cache key, ratings and the popup
  * name the built-in model.
  */
-export function serverSettings(settings: Settings): Settings {
-  if (settings.modelServer === 'claude') return claudeSettings(settings);
+export function serverSettings(settings: Settings, claudeAccepted = false): Settings {
+  if (settings.modelServer === 'claude') return claudeSettings(settings, claudeAccepted);
   if (settings.modelServer !== 'chrome') return settings;
   return { ...settings, model: CHROME_BUILT_IN_MODEL, chatModel: '', contextTokens: 0 };
 }
@@ -279,11 +272,13 @@ export function serverSettings(settings: Settings): Settings {
  * models picked for it (claudeModel and claudeChatModel, PR 12.3), so the
  * cache key, ratings and the popup name them. The context window is the
  * Claude model's own (Context size on automatic reads it from the client's
- * table). Until the notice has been accepted (PR 12.3), Claude is not used:
- * the settings read as Ollama, so no code goes to Anthropic.
+ * table). Until the notice has been accepted on this computer (PR 12.3,
+ * claudeConsentOf), Claude is not used: the settings read as Ollama, so no
+ * code goes to Anthropic, even when Model server on Claude was synced from
+ * another computer.
  */
-function claudeSettings(settings: Settings): Settings {
-  if (!settings.claudeAccepted) return { ...settings, modelServer: 'ollama' };
+function claudeSettings(settings: Settings, claudeAccepted: boolean): Settings {
+  if (!claudeAccepted) return { ...settings, modelServer: 'ollama' };
   return {
     ...settings,
     model: settings.claudeModel,
@@ -366,8 +361,6 @@ function checkField(field: SettingsField, value: unknown): string | null {
       return (CLAUDE_MODELS as readonly unknown[]).includes(value)
         ? null
         : 'Chat model must be Claude Opus, Sonnet or Haiku.';
-    case 'claudeAccepted':
-      return typeof value === 'boolean' ? null : 'Use Claude must be accepted or not.';
     case 'temperature':
       return checkNumber(value, TEMPERATURE_RANGE, false, 'Temperature');
     case 'maxResponseTokens':
@@ -542,6 +535,42 @@ export async function saveSettings(
   if (Object.keys(items).length > 0) await storage.set(items);
   return getSettings(storage);
 }
+
+/**
+ * Where this computer keeps the user's Use Claude (PR 12.3, review on #88):
+ * in chrome.storage.local, never synced, since Model server is a synced
+ * setting and the notice must be accepted on each computer that would send
+ * code, before it does.
+ */
+export const CLAUDE_CONSENT_KEY = 'claudeConsent';
+
+/** Whether Use Claude was pressed on this computer. Anything but `true` is no. */
+export async function claudeConsentOf(local: StorageAreaLike): Promise<boolean> {
+  return (await local.get([CLAUDE_CONSENT_KEY]))[CLAUDE_CONSENT_KEY] === true;
+}
+
+/** Keeps this computer's Use Claude. */
+export async function saveClaudeConsent(local: StorageAreaLike): Promise<void> {
+  await local.set({ [CLAUDE_CONSENT_KEY]: true });
+}
+
+/**
+ * Whether a queue job may run with these worker settings (review on #88):
+ * with Claude, only clicks (and Regenerate, a click) send code; Explain on
+ * hover, Explain ahead and hunks wait, since the notice speaks of code you
+ * click and each request counts against the plan's limits. PR 12.5 lets
+ * the user turn them on for Claude.
+ */
+export function backgroundAllowed(
+  settings: Pick<Settings, 'modelServer'>,
+  priority: string,
+): boolean {
+  return settings.modelServer !== 'claude' || priority === 'click';
+}
+
+/** Why a background job did not run with Claude. */
+export const CLAUDE_BACKGROUND_OFF =
+  'Explain on hover and Explain ahead are off while Claude is picked.';
 
 /** Requests at once as stored, or the default when it is not a valid value. */
 export function requestsAtOnceOf(stored: unknown): number {

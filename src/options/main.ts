@@ -6,7 +6,7 @@ import { createLlmClient } from '../llm/createClient';
 import { detectPlatform } from '../llm/describeLlmError';
 import { loadMeasurements, saveMeasurement } from '../llm/speedTest';
 import { parseRatings, RATINGS_KEY } from '../ratings';
-import { getSettings, saveSettings } from '../settings';
+import { claudeConsentOf, getSettings, saveClaudeConsent, saveSettings } from '../settings';
 import { initOptionsPage } from './optionsPage';
 import { initShortcuts } from './shortcuts';
 
@@ -37,6 +37,9 @@ void initOptionsPage(document, {
   },
   // Claude through the user's own Claude Code (PR 12.3), by the helper.
   claude: {
+    // Kept on this computer only, never synced (review on #88).
+    consent: () => claudeConsentOf(chrome.storage.local),
+    accept: () => saveClaudeConsent(chrome.storage.local),
     status: () => new ClaudeCodeClient().status(),
     client: () => new ClaudeCodeClient(),
   },

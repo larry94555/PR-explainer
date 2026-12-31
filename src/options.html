@@ -52,9 +52,15 @@
             <div id="claude-notice-text">
               <p>
                 With Claude, the code you click, the code around it, and the PR's title and
-                description are sent to Anthropic, including code from private repositories. They
-                are handled under your Claude account's terms and privacy settings, and each
-                explanation and chat question counts against your plan's usage limits.
+                description are sent to Anthropic, and so are your chat questions, with the code
+                they are about and the conversation so far. That includes code from private
+                repositories. They are handled under your Claude account's terms and privacy
+                settings, and each explanation and chat question counts against your plan's usage
+                limits.
+              </p>
+              <p>
+                Only what you click or ask is sent: Explain on hover and Explain ahead are off while
+                Claude is picked.
               </p>
               <p>
                 It works only with a personal Claude Pro or Max plan, on a computer where your
@@ -221,6 +227,10 @@
             another line stops it. Nothing is sent while the model is still loading, while the tab
             is hidden, or on battery when background work is paused.
           </p>
+          <p id="claude-hover-note" class="note" data-claude-only hidden>
+            Off while Claude is picked, so only lines you click are sent to Anthropic. Your choice
+            here is kept for Ollama.
+          </p>
           <p class="error" data-error-for="explainOnHover" role="alert"></p>
         </div>
 
@@ -250,6 +260,10 @@
             with the code on screen, then the files next to it, then the rest, at most 500 lines per
             PR in each tab and again after a new commit. Both wait while you click or chat and while
             the tab is hidden. Off by default because it keeps the model busy and uses battery.
+          </p>
+          <p id="claude-ahead-note" class="note" data-claude-only hidden>
+            Off while Claude is picked, so only lines you click are sent to Anthropic. Your choice
+            here is kept for Ollama.
           </p>
           <p class="error" data-error-for="explainAhead" role="alert"></p>
         </div>
