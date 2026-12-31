@@ -23,7 +23,15 @@
 // syntax Node can strip and only Node's own modules.
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -58,6 +66,8 @@ export type ClaudeErrorKind =
   | 'signed-out'
   | 'console-account'
   | 'usage-limit'
+  | 'not-anthropic'
+  | 'managed-hooks'
   | 'model-not-found'
   | 'bad-request'
   | 'other';
@@ -97,9 +107,13 @@ export interface StatusReply {
   signedIn: boolean;
   /** Claude Code's `authMethod`, such as "claude.ai" or "api_key". */
   authMethod: string | null;
+  /** Claude Code's `apiProvider`: "firstParty" is Anthropic itself. */
+  apiProvider: string | null;
   account: AccountKind | null;
   /** The plan, such as "pro" or "max", when Claude Code says. */
   subscriptionType: string | null;
+  /** What would stop an answer now, or null when Claude is ready to use. */
+  problem: ClaudeErrorKind | null;
 }
 
 export type HostReply = { type: 'text'; text: string } | DoneReply | ErrorReply | StatusReply;
@@ -201,12 +215,22 @@ export function buildPrompt(messages: ChatTurn[]): string {
 }
 
 /**
+ * Settings passed with `--settings`, from a file so that no JSON has to be
+ * quoted for cmd.exe. They outrank the user's own settings for this run.
+ */
+export const RUN_SETTINGS = { disableAllHooks: true };
+
+/**
  * Claude Code's arguments for one answer. The prompt is not among them: it
  * goes in on stdin, so it never shows in the process list or meets Windows'
  * command-line limit, and the system prompt is read from a file for the same
  * reason. No `--bare`, because bare mode signs in only with an API key.
  */
-export function buildClaudeArgs(model: ClaudeModel, systemPromptFile: string): string[] {
+export function buildClaudeArgs(
+  model: ClaudeModel,
+  systemPromptFile: string,
+  settingsFile: string,
+): string[] {
   return [
     '-p',
     '--model',
@@ -227,18 +251,42 @@ export function buildClaudeArgs(model: ClaudeModel, systemPromptFile: string): s
     '--max-turns',
     '1',
     '--no-session-persistence',
+    // None of the user's customizations: no CLAUDE.md, skills, plugins, hooks,
+    // MCP servers, agents or output styles. Sign-in still works.
+    '--safe-mode',
+    // No user, project or local settings files, so their `env` cannot send
+    // the request elsewhere (such as an ANTHROPIC_BASE_URL) and their hooks,
+    // plugins and API key helpers do not load. Managed settings still apply;
+    // see managedHooks().
+    '--setting-sources',
+    '',
+    // And hooks off, outranking any settings file that is still read.
+    '--settings',
+    settingsFile,
   ];
 }
 
 /**
+ * Whether an environment variable could make Claude Code bill something
+ * other than the subscription, or send the prompt somewhere other than
+ * Anthropic: every ANTHROPIC_* variable (API keys and tokens, ANTHROPIC_BASE_URL,
+ * the Bedrock, Vertex and Foundry addresses, custom headers) and the
+ * CLAUDE_CODE_USE_* switches for cloud providers. CLAUDE_CODE_OAUTH_TOKEN, a
+ * subscription's own long-lived sign-in, is kept.
+ */
+export function isRoutingVariable(name: string): boolean {
+  return /^ANTHROPIC_/i.test(name) || /^CLAUDE_CODE_USE_/i.test(name);
+}
+
+/**
  * Claude Code's environment: the helper's own, without the variables that
- * would make it bill an API key instead of the subscription the user signed
- * in with.
+ * would bill an API key or route requests anywhere but Anthropic.
  */
 export function claudeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out = { ...env };
-  delete out.ANTHROPIC_API_KEY;
-  delete out.ANTHROPIC_AUTH_TOKEN;
+  const out: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (!isRoutingVariable(name)) out[name] = value;
+  }
   return out;
 }
 
@@ -386,12 +434,17 @@ interface StreamLine {
   subtype?: string;
   model?: string;
   apiKeySource?: string;
+  served_by_anthropic?: boolean;
   event?: {
     type?: string;
     message?: { model?: string };
     delta?: { type?: string; text?: string; stop_reason?: string | null };
   };
-  message?: { model?: string; stop_reason?: string | null };
+  message?: {
+    model?: string;
+    stop_reason?: string | null;
+    content?: { type?: string; text?: string }[];
+  };
   error?: string;
   rate_limit_info?: { status?: string; resetsAt?: number };
   is_error?: boolean;
@@ -411,16 +464,23 @@ interface StreamLine {
 export type StreamOutcome =
   | { type: 'text'; text: string }
   | { type: 'end'; reply: Omit<DoneReply, 'firstTextMs' | 'totalMs'> | ErrorReply }
-  | { type: 'console-account' };
+  /** Claude Code is not using the subscription through Anthropic: stop it. */
+  | { type: 'refused'; reply: ErrorReply };
+
+const CONSOLE_MESSAGE =
+  'Claude Code is signed in with a Console account or an API key, which is billed per use, not your Claude plan. Run claude auth login and pick your Claude subscription.';
 
 /**
  * Reads Claude Code's output one JSON line at a time. Text comes from
  * `stream_event` text deltas; the end, and any error, from the `result` line.
+ * If no text was streamed, the final answer's text is sent once at the end.
  */
 export class ClaudeStream {
   private model = '';
   private stopReason: string | null = null;
   private assistantError: string | null = null;
+  private assistantText = '';
+  private textSent = false;
   private resetsAt: string | undefined;
 
   line(raw: string): StreamOutcome[] {
@@ -436,9 +496,8 @@ export class ClaudeStream {
       case 'system':
         if (line.subtype === 'init') {
           if (line.model) this.model = line.model;
-          // "none" when signed in with a subscription; a Console sign-in uses a key.
-          if (line.apiKeySource && line.apiKeySource !== 'none')
-            return [{ type: 'console-account' }];
+          const refused = this.checkInit(line);
+          if (refused) return [{ type: 'refused', reply: refused }];
         }
         return [];
       case 'stream_event': {
@@ -447,7 +506,9 @@ export class ClaudeStream {
           this.model = event.message.model;
         }
         if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-          return event.delta.text ? [{ type: 'text', text: event.delta.text }] : [];
+          if (!event.delta.text) return [];
+          this.textSent = true;
+          return [{ type: 'text', text: event.delta.text }];
         }
         if (event?.type === 'message_delta' && event.delta?.stop_reason) {
           this.stopReason = event.delta.stop_reason;
@@ -460,6 +521,9 @@ export class ClaudeStream {
         }
         if (line.message?.stop_reason) this.stopReason = line.message.stop_reason;
         if (line.error) this.assistantError = line.error;
+        for (const block of line.message?.content ?? []) {
+          if (block.type === 'text' && block.text) this.assistantText += block.text;
+        }
         return [];
       case 'rate_limit_event':
         if (line.rate_limit_info?.status === 'rejected') {
@@ -467,11 +531,57 @@ export class ClaudeStream {
           this.assistantError ??= 'rate_limit';
         }
         return [];
-      case 'result':
-        return [{ type: 'end', reply: this.result(line) }];
+      case 'result': {
+        const reply = this.result(line);
+        const outcomes: StreamOutcome[] = [];
+        if (reply.type === 'done' && !this.textSent) {
+          // Nothing was streamed (an older Claude Code, or a reply sent whole):
+          // send the final answer once, rather than an empty one.
+          const text = line.result || this.assistantText;
+          if (!text) {
+            return [
+              {
+                type: 'end',
+                reply: { type: 'error', kind: 'other', message: 'Claude Code sent back no answer' },
+              },
+            ];
+          }
+          this.textSent = true;
+          outcomes.push({ type: 'text', text });
+        }
+        outcomes.push({ type: 'end', reply });
+        return outcomes;
+      }
       default:
         return [];
     }
+  }
+
+  /**
+   * A second check, after the one before the prompt is sent: Claude Code's
+   * own word on how this run signed in. "none" means no API key, which is
+   * what a subscription sign-in reports; anything else, or nothing, is refused.
+   */
+  private checkInit(line: StreamLine): ErrorReply | null {
+    if (line.served_by_anthropic === false) {
+      return {
+        type: 'error',
+        kind: 'not-anthropic',
+        message: 'Claude Code is set up to send requests somewhere other than Anthropic.',
+      };
+    }
+    if (line.apiKeySource === undefined) {
+      return {
+        type: 'error',
+        kind: 'not-anthropic',
+        message:
+          'Claude Code did not say how it signed in, so the helper cannot confirm it uses your Claude plan.',
+      };
+    }
+    if (line.apiKeySource !== 'none') {
+      return { type: 'error', kind: 'console-account', message: CONSOLE_MESSAGE };
+    }
+    return null;
   }
 
   private result(line: StreamLine): Omit<DoneReply, 'firstTextMs' | 'totalMs'> | ErrorReply {
@@ -501,6 +611,127 @@ export class ClaudeStream {
 }
 
 // ---------------------------------------------------------------------------
+// Checking the account before anything is sent
+
+export interface AuthInfo {
+  loggedIn: boolean;
+  /** Such as "claude.ai", "oauth_token", "api_key" or "third_party". */
+  authMethod: string | null;
+  /** Such as "firstParty" (Anthropic) or "bedrock". */
+  apiProvider: string | null;
+  subscriptionType: string | null;
+}
+
+/** Reads `claude auth status` JSON; null when it is not JSON. */
+export function parseAuth(stdout: string): AuthInfo | null {
+  try {
+    const json = JSON.parse(stdout) as Record<string, unknown>;
+    const str = (v: unknown) => (typeof v === 'string' ? v : null);
+    return {
+      loggedIn: json.loggedIn === true,
+      authMethod: str(json.authMethod),
+      apiProvider: str(json.apiProvider),
+      subscriptionType: str(json.subscriptionType),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Claude Code's `authMethod` as the kind of account it is. */
+export function accountKind(authMethod: string | null): AccountKind | null {
+  if (!authMethod || authMethod === 'none') return null;
+  if (authMethod === 'claude.ai' || authMethod === 'oauth_token') return 'subscription';
+  if (authMethod === 'api_key' || authMethod === 'api_key_helper') return 'console';
+  return 'other';
+}
+
+/**
+ * Why this sign-in may not be used, or null when it is a Claude subscription
+ * reaching Anthropic directly. Anything unknown is refused.
+ */
+export function accountProblem(auth: AuthInfo | null): ErrorReply | null {
+  if (!auth) {
+    return {
+      type: 'error',
+      kind: 'not-anthropic',
+      message:
+        'Claude Code did not report how it is signed in (claude auth status). Update Claude Code with claude update.',
+    };
+  }
+  if (!auth.loggedIn || accountKind(auth.authMethod) === null) {
+    return {
+      type: 'error',
+      kind: 'signed-out',
+      message:
+        'Claude Code is not signed in. Run claude auth login and sign in with your Claude account.',
+    };
+  }
+  const kind = accountKind(auth.authMethod);
+  if (kind === 'console')
+    return { type: 'error', kind: 'console-account', message: CONSOLE_MESSAGE };
+  if (kind !== 'subscription' || auth.apiProvider !== 'firstParty') {
+    return {
+      type: 'error',
+      kind: 'not-anthropic',
+      message: `Claude Code is signed in through ${auth.apiProvider && auth.apiProvider !== 'firstParty' ? auth.apiProvider : auth.authMethod}, not your Claude subscription with Anthropic.`,
+    };
+  }
+  return null;
+}
+
+/** The folder of Claude Code's file-based managed settings on each system. */
+export function managedSettingsDir(platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') return '/Library/Application Support/ClaudeCode';
+  if (platform === 'win32') return 'C:\\Program Files\\ClaudeCode';
+  return '/etc/claude-code';
+}
+
+function hasHooks(json: unknown): boolean {
+  const hooks = (json as { hooks?: unknown } | null)?.hooks;
+  if (typeof hooks !== 'object' || hooks === null) return false;
+  return Object.values(hooks).some((entries) => !Array.isArray(entries) || entries.length > 0);
+}
+
+/**
+ * The managed settings file that sets hooks, if any. An administrator's
+ * hooks run whatever the helper asks (`disableAllHooks` cannot turn them
+ * off), and could see the prompt, so the helper will not run with them. A
+ * file it cannot read counts too. Hooks delivered by MDM or by an
+ * organization's server-managed settings are not files here and are not seen.
+ */
+export function managedHooks(dir = managedSettingsDir()): string | null {
+  const files = [join(dir, 'managed-settings.json')];
+  const dropIns = join(dir, 'managed-settings.d');
+  if (existsSync(dropIns)) {
+    try {
+      for (const name of readdirSync(dropIns)) {
+        if (name.endsWith('.json')) files.push(join(dropIns, name));
+      }
+    } catch {
+      return dropIns;
+    }
+  }
+  for (const file of files) {
+    if (!existsSync(file)) continue;
+    try {
+      if (hasHooks(JSON.parse(readFileSync(file, 'utf8')))) return file;
+    } catch {
+      return file;
+    }
+  }
+  return null;
+}
+
+function managedHooksError(file: string): ErrorReply {
+  return {
+    type: 'error',
+    kind: 'managed-hooks',
+    message: `Your organization's Claude Code settings (${file}) run hooks the helper cannot turn off, and they could see the code you send. Use Ollama instead, or ask your administrator.`,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Running one answer
 
 export interface RunOptions {
@@ -508,6 +739,8 @@ export interface RunOptions {
   claude?: ClaudeCommand | null;
   /** Where the per-answer folders go; the system temp folder by default. */
   tempRoot?: string;
+  /** Where to look for managed settings; the system's folder by default. */
+  managedDir?: string;
   now?: () => number;
 }
 
@@ -518,9 +751,43 @@ export interface RunningChat {
   finished: Promise<void>;
 }
 
+interface CommandResult {
+  status: number | null;
+  stdout: string;
+  error?: NodeJS.ErrnoException;
+}
+
+/** Runs a quick Claude Code command (such as `auth status`) and collects its output. */
+function runQuick(
+  claude: ClaudeCommand,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): { result: Promise<CommandResult>; child: ChildProcess } {
+  const child = spawnClaude(claude, args, { env });
+  const result = new Promise<CommandResult>((resolve) => {
+    let stdout = '';
+    const timer = setTimeout(() => killTree(child), 15_000);
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => (stdout += chunk));
+    child.stdin?.end();
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ status: null, stdout, error });
+    });
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout });
+    });
+  });
+  return { result, child };
+}
+
 /**
  * Runs `claude -p` for one chat request, sending each piece of text to
- * `send` as it is written, then one `done` or `error`.
+ * `send` as it is written, then one `done` or `error`. Before the prompt is
+ * handed to Claude Code, `claude auth status` must show a Claude subscription
+ * reaching Anthropic, and no managed hooks may be set; otherwise the prompt
+ * is never written anywhere.
  */
 export function runChat(
   request: Extract<HostRequest, { type: 'chat' }>,
@@ -528,6 +795,7 @@ export function runChat(
   options: RunOptions = {},
 ): RunningChat {
   const env = options.env ?? process.env;
+  const childEnv = claudeEnv(env);
   const now = options.now ?? Date.now;
   const claude = options.claude === undefined ? findClaude(env) : options.claude;
   if (!claude) {
@@ -535,88 +803,105 @@ export function runChat(
     return { stop() {}, finished: Promise.resolve() };
   }
 
-  // A folder of its own: the system prompt file, and an empty working folder
-  // beside it, so no project's CLAUDE.md, hooks or MCP servers load.
-  const folder = mkdtempSync(join(options.tempRoot ?? tmpdir(), 'pr-explainer-claude-'));
-  const cwd = join(folder, 'work');
-  mkdirSync(cwd);
-  const systemFile = join(folder, 'system-prompt.txt');
-  writeFileSync(systemFile, request.system, 'utf8');
-
   const started = now();
   let firstTextMs: number | null = null;
   let ended = false;
+  let stopped = false;
+  let current: ChildProcess | null = null;
   const end = (reply: HostReply) => {
     if (ended) return;
     ended = true;
     send(reply);
   };
 
-  const child = spawnClaude(claude, buildClaudeArgs(request.model, systemFile), {
-    cwd,
-    env: claudeEnv(env),
-  });
-  const stream = new ClaudeStream();
-  let stderr = '';
-  let pending = '';
-  const onLine = (line: string) => {
-    for (const outcome of stream.line(line)) {
-      if (ended) return;
-      if (outcome.type === 'text') {
-        firstTextMs ??= now() - started;
-        send(outcome);
-      } else if (outcome.type === 'console-account') {
-        end({
-          type: 'error',
-          kind: 'console-account',
-          message:
-            'Claude Code is signed in with a Console account, which is billed per use, not your Claude plan. Run claude auth login and pick your Claude subscription.',
-        });
-        killTree(child);
-      } else {
-        const reply = outcome.reply;
-        end(reply.type === 'done' ? { ...reply, firstTextMs, totalMs: now() - started } : reply);
-      }
-    }
-  };
-  child.stdout?.setEncoding('utf8');
-  child.stdout?.on('data', (chunk: string) => {
-    pending += chunk;
-    const lines = pending.split('\n');
-    pending = lines.pop() ?? '';
-    for (const line of lines) onLine(line);
-  });
-  child.stderr?.setEncoding('utf8');
-  child.stderr?.on('data', (chunk: string) => {
-    if (stderr.length < 4000) stderr += chunk;
-  });
-  // A closed stdin is fine: Claude Code may exit before reading it all.
-  child.stdin?.on('error', () => {});
-  child.stdin?.end(buildPrompt(request.messages), 'utf8');
+  const answer = (): Promise<void> => {
+    // A folder of its own: the system prompt and settings files, and an empty
+    // working folder beside them, so no project's CLAUDE.md, hooks or MCP
+    // servers load.
+    const folder = mkdtempSync(join(options.tempRoot ?? tmpdir(), 'pr-explainer-claude-'));
+    const cwd = join(folder, 'work');
+    mkdirSync(cwd);
+    const systemFile = join(folder, 'system-prompt.txt');
+    writeFileSync(systemFile, request.system, 'utf8');
+    const settingsFile = join(folder, 'settings.json');
+    writeFileSync(settingsFile, JSON.stringify(RUN_SETTINGS), 'utf8');
 
-  const finished = new Promise<void>((resolve) => {
-    let done = false;
-    const finish = (code: number | null, error?: NodeJS.ErrnoException) => {
-      if (done) return;
-      done = true;
-      if (pending) onLine(pending);
-      if (error?.code === 'ENOENT') end(notInstalled());
-      else if (!ended) {
-        // Exited without a result line: report what it printed.
-        const text = stderr.trim() || `Claude Code exited with code ${code}`;
-        end(classifyError(null, text));
+    const child = spawnClaude(claude, buildClaudeArgs(request.model, systemFile, settingsFile), {
+      cwd,
+      env: childEnv,
+    });
+    current = child;
+    const stream = new ClaudeStream();
+    let stderr = '';
+    let pending = '';
+    const onLine = (line: string) => {
+      for (const outcome of stream.line(line)) {
+        if (ended) return;
+        if (outcome.type === 'text') {
+          firstTextMs ??= now() - started;
+          send(outcome);
+        } else if (outcome.type === 'refused') {
+          end(outcome.reply);
+          killTree(child);
+        } else {
+          const reply = outcome.reply;
+          end(reply.type === 'done' ? { ...reply, firstTextMs, totalMs: now() - started } : reply);
+        }
       }
-      rmSync(folder, { recursive: true, force: true });
-      resolve();
     };
-    child.on('error', (error) => finish(null, error));
-    child.on('close', (code) => finish(code));
-  });
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      pending += chunk;
+      const lines = pending.split('\n');
+      pending = lines.pop() ?? '';
+      for (const line of lines) onLine(line);
+    });
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderr.length < 4000) stderr += chunk;
+    });
+    // A closed stdin is fine: Claude Code may exit before reading it all.
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(buildPrompt(request.messages), 'utf8');
+
+    return new Promise<void>((resolve) => {
+      let done = false;
+      const finish = (code: number | null, error?: NodeJS.ErrnoException) => {
+        if (done) return;
+        done = true;
+        if (pending) onLine(pending);
+        if (error?.code === 'ENOENT') end(notInstalled());
+        else if (!ended) {
+          // Exited without a result line: report what it printed.
+          const text = stderr.trim() || `Claude Code exited with code ${code}`;
+          end(classifyError(null, text));
+        }
+        rmSync(folder, { recursive: true, force: true });
+        resolve();
+      };
+      child.on('error', (error) => finish(null, error));
+      child.on('close', (code) => finish(code));
+    });
+  };
+
+  const finished = (async () => {
+    const hooksFile = managedHooks(options.managedDir);
+    if (hooksFile) return end(managedHooksError(hooksFile));
+    const check = runQuick(claude, ['auth', 'status'], childEnv);
+    current = check.child;
+    const auth = await check.result;
+    if (stopped) return;
+    if (auth.error?.code === 'ENOENT') return end(notInstalled());
+    const problem = accountProblem(parseAuth(auth.stdout));
+    if (problem) return end(problem);
+    await answer();
+  })();
 
   return {
     stop() {
+      stopped = true;
       ended = true; // Nothing more is sent once the extension has stopped listening.
-      killTree(child);
+      if (current) killTree(current);
     },
     finished,
   };
@@ -634,48 +919,12 @@ function notInstalled(): ErrorReply {
 // ---------------------------------------------------------------------------
 // Status
 
-/** Claude Code's `authMethod` as the kind of account it is. */
-export function accountKind(authMethod: string | null): AccountKind | null {
-  if (!authMethod || authMethod === 'none') return null;
-  if (authMethod === 'claude.ai' || authMethod === 'oauth_token') return 'subscription';
-  if (authMethod === 'api_key' || authMethod === 'api_key_helper') return 'console';
-  return 'other';
-}
-
-interface CommandResult {
-  status: number | null;
-  stdout: string;
-  error?: NodeJS.ErrnoException;
-}
-
-function runQuick(claude: ClaudeCommand, args: string[], env: NodeJS.ProcessEnv): CommandResult {
-  const all = [...claude.prefixArgs, ...args];
-  const result = claude.viaCmd
-    ? spawnSync('cmd.exe', ['/d', '/s', '/c', cmdLine(claude.command, all)], {
-        env,
-        encoding: 'utf8',
-        timeout: 15_000,
-        windowsVerbatimArguments: true,
-        windowsHide: true,
-      })
-    : spawnSync(claude.command, all, {
-        env,
-        encoding: 'utf8',
-        timeout: 15_000,
-        windowsHide: true,
-      });
-  return {
-    status: result.status,
-    stdout: result.stdout ?? '',
-    error: result.error as NodeJS.ErrnoException | undefined,
-  };
-}
-
 /**
  * Whether Claude Code is installed and signed in, from `claude --version`
- * and `claude auth status` (JSON, exit code 1 when signed out).
+ * and `claude auth status` (JSON, exit code 1 when signed out), and, as
+ * `problem`, what would stop an answer, the same checks runChat makes.
  */
-export function readStatus(options: RunOptions = {}): StatusReply {
+export async function readStatus(options: RunOptions = {}): Promise<StatusReply> {
   const env = claudeEnv(options.env ?? process.env);
   const claude =
     options.claude === undefined ? findClaude(options.env ?? process.env) : options.claude;
@@ -685,36 +934,31 @@ export function readStatus(options: RunOptions = {}): StatusReply {
     version: null,
     signedIn: false,
     authMethod: null,
+    apiProvider: null,
     account: null,
     subscriptionType: null,
+    problem: 'not-installed',
   };
   if (!claude) return none;
-  const version = runQuick(claude, ['--version'], env);
+  const version = await runQuick(claude, ['--version'], env).result;
   if (version.error || version.status !== 0) return none;
-  const status: StatusReply = {
+  const installed = {
     ...none,
     installed: true,
     version: /\d+\.\d+\.\d+/.exec(version.stdout)?.[0] ?? (version.stdout.trim() || null),
   };
-  const auth = runQuick(claude, ['auth', 'status'], env);
-  try {
-    const json = JSON.parse(auth.stdout) as {
-      loggedIn?: boolean;
-      authMethod?: string;
-      subscriptionType?: string;
-    };
-    const authMethod = json.authMethod ?? null;
-    return {
-      ...status,
-      signedIn: json.loggedIn === true && authMethod !== 'none',
-      authMethod,
-      account: json.loggedIn ? accountKind(authMethod) : null,
-      subscriptionType: json.subscriptionType ?? null,
-    };
-  } catch {
-    // An older Claude Code without JSON output: go by the exit code.
-    return { ...status, signedIn: auth.status === 0 };
-  }
+  const auth = parseAuth((await runQuick(claude, ['auth', 'status'], env).result).stdout);
+  const hooksFile = managedHooks(options.managedDir);
+  const problem = hooksFile ? managedHooksError(hooksFile) : accountProblem(auth);
+  return {
+    ...installed,
+    signedIn: auth?.loggedIn === true && accountKind(auth.authMethod) !== null,
+    authMethod: auth?.authMethod ?? null,
+    apiProvider: auth?.apiProvider ?? null,
+    account: auth?.loggedIn ? accountKind(auth.authMethod) : null,
+    subscriptionType: auth?.subscriptionType ?? null,
+    problem: problem?.kind ?? null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -761,7 +1005,7 @@ export function serve(io: HostIo): void {
       if (typeof request === 'string') {
         send({ type: 'error', kind: 'bad-request', message: request });
       } else if (request.type === 'status') {
-        send(readStatus(io.options));
+        void readStatus(io.options).then(send);
       } else if (running) {
         send({
           type: 'error',

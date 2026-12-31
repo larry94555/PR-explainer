@@ -2,7 +2,8 @@
 // environment says:
 //   FAKE_CLAUDE_OUTPUT     a .jsonl file printed for `claude -p`
 //   FAKE_CLAUDE_HANG       "1": after printing, wait until killed (for Stop)
-//   FAKE_CLAUDE_LOG        a file it writes its arguments, folder, stdin and key to
+//   FAKE_CLAUDE_LOG        a file `claude -p` writes its arguments, folder, stdin,
+//                          settings and environment to; absent if it never ran
 //   FAKE_CLAUDE_AUTH       JSON printed for `claude auth status`
 //   FAKE_CLAUDE_AUTH_EXIT  that command's exit code
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -34,7 +35,9 @@ process.stdin.on('end', () => {
         cwdFiles: readdirSync(process.cwd()),
         stdin,
         systemPrompt: at >= 0 ? readFileSync(args[at + 1], 'utf8') : null,
+        settings: JSON.parse(readFileSync(args[args.indexOf('--settings') + 1], 'utf8')),
         apiKey: env.ANTHROPIC_API_KEY ?? null,
+        baseUrl: env.ANTHROPIC_BASE_URL ?? null,
         pid: process.pid,
       }),
     );

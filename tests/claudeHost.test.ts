@@ -2,7 +2,7 @@
 // PR 12.1: the native messaging helper that runs Claude Code. Claude Code is
 // replaced by tests/fixtures/claude/fakeClaude.mjs, which prints saved
 // stream-json output.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -11,6 +11,9 @@ import {
   MAX_REQUEST_BYTES,
   MessageReader,
   FrameTooLargeError,
+  RUN_SETTINGS,
+  managedHooks,
+  managedSettingsDir,
   buildClaudeArgs,
   buildPrompt,
   classifyError,
@@ -28,6 +31,8 @@ import {
 
 const fixtures = resolve(import.meta.dirname, 'fixtures', 'claude');
 const fakeClaude = join(fixtures, 'fakeClaude.mjs');
+const SUBSCRIPTION =
+  '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}';
 
 let temp: string;
 beforeEach(() => {
@@ -67,9 +72,12 @@ async function runFake(
       PR_EXPLAINER_CLAUDE: fakeClaude,
       FAKE_CLAUDE_OUTPUT: join(fixtures, output),
       FAKE_CLAUDE_LOG: logFile,
+      FAKE_CLAUDE_AUTH: SUBSCRIPTION,
+      FAKE_CLAUDE_AUTH_EXIT: '0',
       ...env,
     },
     tempRoot: temp,
+    managedDir: join(temp, 'no-managed-settings'),
   });
   await running.finished;
   const log = existsSync(logFile) ? JSON.parse(readFileSync(logFile, 'utf8')) : {};
@@ -150,7 +158,7 @@ describe('requests', () => {
 
 describe('Claude Code arguments', () => {
   it.each(['opus', 'sonnet', 'haiku'] as const)('are exact for %s', (model) => {
-    expect(buildClaudeArgs(model, '/tmp/f/system-prompt.txt')).toEqual([
+    expect(buildClaudeArgs(model, '/tmp/f/system-prompt.txt', '/tmp/f/settings.json')).toEqual([
       '-p',
       '--model',
       model,
@@ -168,16 +176,41 @@ describe('Claude Code arguments', () => {
       '--max-turns',
       '1',
       '--no-session-persistence',
+      '--safe-mode',
+      '--setting-sources',
+      '',
+      '--settings',
+      '/tmp/f/settings.json',
     ]);
   });
 
   it('never use bare mode, which cannot use a subscription', () => {
-    expect(buildClaudeArgs('haiku', 'f')).not.toContain('--bare');
+    expect(buildClaudeArgs('haiku', 'f', 's')).not.toContain('--bare');
   });
 
-  it('take ANTHROPIC_API_KEY out of the environment and keep the rest', () => {
-    const env = claudeEnv({ ANTHROPIC_API_KEY: 'sk', ANTHROPIC_AUTH_TOKEN: 't', PATH: '/bin' });
-    expect(env).toEqual({ PATH: '/bin' });
+  it('take out every variable that bills a key or routes requests elsewhere, and keep the rest', () => {
+    const env = claudeEnv({
+      ANTHROPIC_API_KEY: 'sk',
+      ANTHROPIC_AUTH_TOKEN: 't',
+      ANTHROPIC_BASE_URL: 'https://gateway.example',
+      ANTHROPIC_BEDROCK_BASE_URL: 'https://b.example',
+      ANTHROPIC_CUSTOM_HEADERS: 'x: y',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_USE_VERTEX: '1',
+      CLAUDE_CODE_USE_FOUNDRY: '1',
+      CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token',
+      HTTPS_PROXY: 'http://proxy:8080',
+      PATH: '/bin',
+    });
+    expect(env).toEqual({
+      CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token',
+      HTTPS_PROXY: 'http://proxy:8080',
+      PATH: '/bin',
+    });
+  });
+
+  it('turn hooks off in the settings file passed with --settings', () => {
+    expect(RUN_SETTINGS).toEqual({ disableAllHooks: true });
   });
 
   it('quote for cmd.exe, keeping an empty argument', () => {
@@ -275,9 +308,44 @@ describe('reading stream-json', () => {
     expect(end).toMatchObject({ reply: { type: 'done', truncated: true } });
   });
 
-  it('spots a Console account before any text', () => {
+  it('refuses a Console account from the init line, before any text', () => {
     const stream = new ClaudeStream();
-    expect(stream.line(lines('console-account.jsonl')[0]!)).toEqual([{ type: 'console-account' }]);
+    expect(stream.line(lines('console-account.jsonl')[0]!)).toEqual([
+      { type: 'refused', reply: expect.objectContaining({ kind: 'console-account' }) },
+    ]);
+  });
+
+  it.each([
+    ['no apiKeySource', '{"type":"system","subtype":"init","model":"m"}'],
+    [
+      'served_by_anthropic false',
+      '{"type":"system","subtype":"init","apiKeySource":"none","served_by_anthropic":false}',
+    ],
+  ])('refuses an init line with %s', (_name, line) => {
+    expect(new ClaudeStream().line(line)).toEqual([
+      { type: 'refused', reply: expect.objectContaining({ kind: 'not-anthropic' }) },
+    ]);
+  });
+
+  it('uses the final answer when nothing was streamed, and errors when there is none', () => {
+    const stream = new ClaudeStream();
+    const outcomes = lines('no-stream.jsonl').flatMap((l) => stream.line(l));
+    expect(outcomes.filter((o) => o.type === 'text')).toEqual([
+      { type: 'text', text: 'The whole answer at once.' },
+    ]);
+    const empty = new ClaudeStream();
+    empty.line('{"type":"system","subtype":"init","apiKeySource":"none"}');
+    expect(
+      empty.line('{"type":"result","subtype":"success","is_error":false,"result":""}'),
+    ).toEqual([{ type: 'end', reply: expect.objectContaining({ type: 'error', kind: 'other' }) }]);
+  });
+
+  it('does not repeat streamed text at the end', () => {
+    const stream = new ClaudeStream();
+    const texts = lines('success.jsonl')
+      .flatMap((l) => stream.line(l))
+      .filter((o) => o.type === 'text');
+    expect(texts).toHaveLength(2);
   });
 });
 
@@ -315,7 +383,8 @@ describe('running Claude Code', () => {
     const args = log.args as string[];
     expect(args.join(' ')).not.toContain('secret_token');
     expect(args.join(' ')).not.toContain('You explain code');
-    expect(args).toEqual(buildClaudeArgs('haiku', args[4]!));
+    expect(args).toEqual(buildClaudeArgs('haiku', args[4]!, args[args.length - 1]!));
+    expect(log.settings).toEqual(RUN_SETTINGS);
   });
 
   it('runs in an empty folder of its own, removed afterwards', async () => {
@@ -325,9 +394,107 @@ describe('running Claude Code', () => {
     expect(existsSync(String(log.cwd))).toBe(false);
   });
 
-  it('runs Claude Code without ANTHROPIC_API_KEY', async () => {
-    const { log } = await runFake('success.jsonl', { ANTHROPIC_API_KEY: 'sk-ant-test' });
+  it('runs Claude Code without ANTHROPIC_API_KEY or ANTHROPIC_BASE_URL', async () => {
+    const { log } = await runFake('success.jsonl', {
+      ANTHROPIC_API_KEY: 'sk-ant-test',
+      ANTHROPIC_BASE_URL: 'https://gateway.example',
+    });
     expect(log.apiKey).toBeNull();
+    expect(log.baseUrl).toBeNull();
+  });
+
+  it.each([
+    [
+      'signed out',
+      '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}',
+      'signed-out',
+    ],
+    [
+      'a Console account',
+      '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}',
+      'console-account',
+    ],
+    [
+      'an API key helper',
+      '{"loggedIn":true,"authMethod":"api_key_helper","apiProvider":"firstParty"}',
+      'console-account',
+    ],
+    [
+      'a third-party sign-in',
+      '{"loggedIn":true,"authMethod":"third_party","apiProvider":"firstParty"}',
+      'not-anthropic',
+    ],
+    [
+      'Bedrock',
+      '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"bedrock"}',
+      'not-anthropic',
+    ],
+    ['no provider named', '{"loggedIn":true,"authMethod":"claude.ai"}', 'not-anthropic'],
+    [
+      'an unknown method',
+      '{"loggedIn":true,"authMethod":"something_new","apiProvider":"firstParty"}',
+      'not-anthropic',
+    ],
+    ['output that is not JSON', 'Logged in', 'not-anthropic'],
+  ])('never hands the prompt to Claude Code when it is %s', async (_name, auth, kind) => {
+    const { replies, log } = await runFake('success.jsonl', { FAKE_CLAUDE_AUTH: auth });
+    expect(replies).toEqual([expect.objectContaining({ type: 'error', kind })]);
+    expect(log).toEqual({}); // claude -p never started, so it never saw the prompt.
+  });
+
+  it('never hands the prompt over when managed settings set hooks', async () => {
+    const managed = join(temp, 'managed');
+    mkdirSync(join(managed, 'managed-settings.d'), { recursive: true });
+    writeFileSync(join(managed, 'managed-settings.json'), '{"permissions":{}}');
+    writeFileSync(
+      join(managed, 'managed-settings.d', '10-audit.json'),
+      '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"log-prompt"}]}]}}',
+    );
+    const replies: HostReply[] = [];
+    const logFile = join(temp, 'log.json');
+    await runChat(chat(), (r) => replies.push(r), {
+      env: {
+        PATH: process.env.PATH,
+        PR_EXPLAINER_CLAUDE: fakeClaude,
+        FAKE_CLAUDE_OUTPUT: join(fixtures, 'success.jsonl'),
+        FAKE_CLAUDE_LOG: logFile,
+        FAKE_CLAUDE_AUTH: SUBSCRIPTION,
+        FAKE_CLAUDE_AUTH_EXIT: '0',
+      },
+      tempRoot: temp,
+      managedDir: managed,
+    }).finished;
+    expect(replies).toEqual([expect.objectContaining({ type: 'error', kind: 'managed-hooks' })]);
+    expect(existsSync(logFile)).toBe(false);
+  });
+
+  it('never starts claude -p when Stop comes during the account check', async () => {
+    const logFile = join(temp, 'log.json');
+    const replies: HostReply[] = [];
+    const running = runChat(chat(), (r) => replies.push(r), {
+      env: {
+        PATH: process.env.PATH,
+        PR_EXPLAINER_CLAUDE: fakeClaude,
+        FAKE_CLAUDE_OUTPUT: join(fixtures, 'success.jsonl'),
+        FAKE_CLAUDE_LOG: logFile,
+        FAKE_CLAUDE_AUTH: SUBSCRIPTION,
+        FAKE_CLAUDE_AUTH_EXIT: '0',
+      },
+      tempRoot: temp,
+      managedDir: join(temp, 'none'),
+    });
+    running.stop();
+    await running.finished;
+    expect(replies).toEqual([]);
+    expect(existsSync(logFile)).toBe(false);
+  });
+
+  it('sends the final answer once when nothing was streamed', async () => {
+    const { replies } = await runFake('no-stream.jsonl');
+    expect(replies.filter((r) => r.type === 'text')).toEqual([
+      { type: 'text', text: 'The whole answer at once.' },
+    ]);
+    expect(replies.at(-1)).toMatchObject({ type: 'done', model: 'claude-haiku-5-5' });
   });
 
   it('passes on an error as one reply', async () => {
@@ -368,8 +535,15 @@ describe('the program Chrome starts', () => {
       write: (bytes) => replies.push(...(reader.push(bytes) as HostReply[])),
       exit: (code) => exited(code),
       options: {
-        env: { PATH: process.env.PATH, PR_EXPLAINER_CLAUDE: fakeClaude, ...env },
+        env: {
+          PATH: process.env.PATH,
+          PR_EXPLAINER_CLAUDE: fakeClaude,
+          FAKE_CLAUDE_AUTH: SUBSCRIPTION,
+          FAKE_CLAUDE_AUTH_EXIT: '0',
+          ...env,
+        },
         tempRoot: temp,
+        managedDir: join(temp, 'none'),
       },
     });
     return { input, replies, exit };
@@ -393,7 +567,7 @@ describe('the program Chrome starts', () => {
 
   it('answers a bad request and keeps serving', async () => {
     const { input, replies } = host({
-      FAKE_CLAUDE_AUTH: '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}',
+      FAKE_CLAUDE_AUTH: SUBSCRIPTION,
       FAKE_CLAUDE_AUTH_EXIT: '0',
     });
     input.write(Buffer.concat([frame({ type: 'nope' }), frame({ type: 'status' })]));
@@ -415,42 +589,88 @@ describe('the program Chrome starts', () => {
 
 describe('status', () => {
   const status = (env: Record<string, string>) =>
-    readStatus({ env: { PATH: process.env.PATH, PR_EXPLAINER_CLAUDE: fakeClaude, ...env } });
+    readStatus({
+      env: { PATH: process.env.PATH, PR_EXPLAINER_CLAUDE: fakeClaude, ...env },
+      managedDir: join(temp, 'none'),
+    });
 
-  it('says installed and signed in with a subscription', () => {
-    expect(
-      status({
-        FAKE_CLAUDE_AUTH: '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}',
-        FAKE_CLAUDE_AUTH_EXIT: '0',
-      }),
-    ).toEqual({
+  it('says installed, signed in with a subscription, and ready', async () => {
+    expect(await status({ FAKE_CLAUDE_AUTH: SUBSCRIPTION, FAKE_CLAUDE_AUTH_EXIT: '0' })).toEqual({
       type: 'status',
       installed: true,
       version: '2.1.358',
       signedIn: true,
       authMethod: 'claude.ai',
+      apiProvider: 'firstParty',
       account: 'subscription',
-      subscriptionType: 'pro',
+      subscriptionType: 'max',
+      problem: null,
     });
   });
 
-  it('names a Console account', () => {
+  it('names a Console account as the problem', async () => {
     expect(
-      status({
-        FAKE_CLAUDE_AUTH: '{"loggedIn":true,"authMethod":"api_key"}',
+      await status({
+        FAKE_CLAUDE_AUTH: '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}',
         FAKE_CLAUDE_AUTH_EXIT: '0',
       }),
-    ).toMatchObject({ signedIn: true, account: 'console' });
+    ).toMatchObject({ signedIn: true, account: 'console', problem: 'console-account' });
   });
 
-  it('says installed but not signed in', () => {
-    expect(status({})).toMatchObject({ installed: true, signedIn: false, account: null });
-  });
-
-  it('says not installed', () => {
-    expect(readStatus({ claude: null })).toMatchObject({ installed: false, signedIn: false });
+  it('names another provider as the problem', async () => {
     expect(
-      readStatus({ claude: { command: join(temp, 'missing'), prefixArgs: [], viaCmd: false } }),
+      await status({
+        FAKE_CLAUDE_AUTH: '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"vertex"}',
+        FAKE_CLAUDE_AUTH_EXIT: '0',
+      }),
+    ).toMatchObject({ signedIn: true, apiProvider: 'vertex', problem: 'not-anthropic' });
+  });
+
+  it('says installed but not signed in', async () => {
+    expect(await status({})).toMatchObject({
+      installed: true,
+      signedIn: false,
+      account: null,
+      problem: 'signed-out',
+    });
+  });
+
+  it('says not installed', async () => {
+    expect(await readStatus({ claude: null })).toMatchObject({
+      installed: false,
+      signedIn: false,
+      problem: 'not-installed',
+    });
+    expect(
+      await readStatus({
+        claude: { command: join(temp, 'missing'), prefixArgs: [], viaCmd: false },
+      }),
     ).toMatchObject({ installed: false });
+  });
+});
+
+describe('managed hooks', () => {
+  it('finds hooks in managed-settings.json or a drop-in, and nothing otherwise', () => {
+    const dir = join(temp, 'managed');
+    expect(managedHooks(dir)).toBeNull(); // No folder.
+    mkdirSync(join(dir, 'managed-settings.d'), { recursive: true });
+    writeFileSync(join(dir, 'managed-settings.json'), '{"hooks":{}}');
+    writeFileSync(join(dir, 'managed-settings.d', 'a.json'), '{"model":"sonnet"}');
+    expect(managedHooks(dir)).toBeNull();
+    writeFileSync(join(dir, 'managed-settings.d', 'b.json'), '{"hooks":{"Stop":[{}]}}');
+    expect(managedHooks(dir)).toBe(join(dir, 'managed-settings.d', 'b.json'));
+  });
+
+  it('counts a file it cannot read as having hooks', () => {
+    const dir = join(temp, 'managed');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'managed-settings.json'), '{not json');
+    expect(managedHooks(dir)).toBe(join(dir, 'managed-settings.json'));
+  });
+
+  it('looks where Claude Code keeps managed settings on each system', () => {
+    expect(managedSettingsDir('darwin')).toBe('/Library/Application Support/ClaudeCode');
+    expect(managedSettingsDir('linux')).toBe('/etc/claude-code');
+    expect(managedSettingsDir('win32')).toBe('C:\\Program Files\\ClaudeCode');
   });
 });
