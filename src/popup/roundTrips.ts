@@ -6,7 +6,11 @@
 import { formatMs } from '../trace/clickTrace';
 import type { RoundTrip, RoundTripCause } from '../trace/types';
 
-const TARGET: Record<RoundTrip['target'], string> = { github: 'GitHub', ollama: 'Ollama' };
+const TARGET: Record<RoundTrip['target'], string> = {
+  github: 'GitHub',
+  ollama: 'Ollama',
+  claude: 'Claude Code',
+};
 
 const CAUSE: Record<Exclude<RoundTripCause, 'click'>, string> = {
   page: 'when the page opened',
@@ -26,7 +30,7 @@ export function formatBytes(bytes: number): string {
 /** "4 round trips: GitHub 1, Ollama 3 · 2 more by the warm-up, not counted". */
 export function roundTripSummary(trips: readonly RoundTrip[]): string {
   const own = trips.filter((t) => t.cause === 'click');
-  const counts = (['github', 'ollama'] as const)
+  const counts = (['github', 'ollama', 'claude'] as const)
     .map((target) => [target, own.filter((t) => t.target === target).length] as const)
     .filter(([, n]) => n > 0)
     .map(([target, n]) => `${TARGET[target]} ${n}`);

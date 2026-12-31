@@ -39,7 +39,8 @@ export interface WorkerTrace {
 }
 
 /** Where a round trip went (PR 9.2). */
-export type RoundTripTarget = 'github' | 'ollama';
+/** Where a round trip went: GitHub, Ollama, or from PR 12.2 the Claude Code helper. */
+export type RoundTripTarget = 'github' | 'ollama' | 'claude';
 
 /**
  * What a round trip was made for (PR 9.2). Only a click's own round trips

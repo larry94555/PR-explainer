@@ -15,7 +15,8 @@
 // still running shows its reply growing and its time ticking.
 //
 // At the top: Pause (updates wait until Resume), Clear (empties the window
-// and the log), GitHub and Ollama filters, and Copy as JSON (what is shown).
+// and the log), GitHub, Ollama and (PR 12.2) Claude Code filters, and Copy
+// as JSON (what is shown).
 //
 // It is an extension page (src/debug.html), opened by
 // src/debug/debugWindowOpener.ts. It must not import code the content script
@@ -200,7 +201,11 @@ export function formatHoverCounts({ sent, cancelled, droppedBeforeStart }: Hover
   );
 }
 
-const TARGET_LABELS: Record<RoundTripTarget, string> = { github: 'GitHub', ollama: 'Ollama' };
+const TARGET_LABELS: Record<RoundTripTarget, string> = {
+  github: 'GitHub',
+  ollama: 'Ollama',
+  claude: 'Claude Code',
+};
 
 /** "850 ms", "2.3 s", or "1 min 05 s". */
 export function formatMs(ms: number): string {
@@ -329,7 +334,7 @@ export function createDebugWindow(root: HTMLElement, deps: DebugWindowDeps): Deb
   /** Trip ids of round trips that have ended (their running row is gone). */
   const ended = new Set<string>();
   const running = new Map<string, DebugRunningEntry>();
-  const filters: Record<RoundTripTarget, boolean> = { github: true, ollama: true };
+  const filters: Record<RoundTripTarget, boolean> = { github: true, ollama: true, claude: true };
   const opened = new Set<string>();
   let paused = false;
   let pending: DebugLogPortMessage[] = [];
@@ -365,7 +370,14 @@ export function createDebugWindow(root: HTMLElement, deps: DebugWindowDeps): Deb
   const copyButton = el(doc, 'button', 'copy', 'Copy as JSON');
   copyButton.type = 'button';
   copyButton.title = 'Copy what is shown, to paste into an issue or a chat';
-  controls.append(pauseButton, clearButton, filterBox('github'), filterBox('ollama'), copyButton);
+  controls.append(
+    pauseButton,
+    clearButton,
+    filterBox('github'),
+    filterBox('ollama'),
+    filterBox('claude'),
+    copyButton,
+  );
   const summary = el(doc, 'span', 'summary');
   header.append(title, controls, summary);
   const status = el(doc, 'p', 'status');

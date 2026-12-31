@@ -1,6 +1,7 @@
 // What the rest of the extension needs from a local LLM server. Ollama
-// (ollamaClient.ts) and, from PR 11.13, Chrome's built-in model
-// (chromeAiClient.ts) implement it; keeping callers on this interface means
+// (ollamaClient.ts), from PR 11.13 Chrome's built-in model
+// (chromeAiClient.ts), and from PR 12.2 Claude through the user's own Claude
+// Code (claudeCodeClient.ts) implement it; keeping callers on this interface means
 // another local server, such as LM Studio, can be added later without
 // changing them.
 
@@ -206,6 +207,15 @@ export interface LlmClient {
  * - unavailable: Chrome's built-in model (PR 11.13) cannot answer here: this
  *   Chrome has none, it is not downloaded, or it cannot run on this computer.
  * - built-in-error: Chrome's built-in model failed for another reason.
+ * - helper-missing: the Claude Code helper (PR 12.1) is not registered with
+ *   Chrome for this extension (PR 12.2).
+ * - claude-signed-out: Claude Code is not signed in.
+ * - usage-limit: the Claude plan's usage limit is reached; `details.resetsAt`
+ *   says when it resets, when Claude Code said.
+ * - claude-unavailable: the helper will not use Claude Code here:
+ *   `details.reason` is the helper's kind (not-installed, console-account,
+ *   not-anthropic or managed-policy), and the message is the helper's.
+ * - claude-error: Claude Code or the helper failed for another reason.
  */
 export type LlmErrorKind =
   | 'connection'
@@ -217,14 +227,26 @@ export type LlmErrorKind =
   | 'aborted'
   | 'blocked'
   | 'unavailable'
-  | 'built-in-error';
+  | 'built-in-error'
+  | 'helper-missing'
+  | 'claude-signed-out'
+  | 'usage-limit'
+  | 'claude-unavailable'
+  | 'claude-error';
 
 export class LlmError extends Error {
   override name = 'LlmError';
   constructor(
     readonly kind: LlmErrorKind,
     message: string,
-    readonly details: { status?: number; cause?: unknown } = {},
+    readonly details: {
+      status?: number;
+      cause?: unknown;
+      /** For usage-limit: when the limit resets, as an ISO time (PR 12.2). */
+      resetsAt?: string;
+      /** For claude-unavailable: the helper's own kind of error (PR 12.2). */
+      reason?: string;
+    } = {},
   ) {
     super(message);
   }

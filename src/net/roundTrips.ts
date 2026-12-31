@@ -19,7 +19,7 @@
 
 import { readTimings } from '../llm/ollamaClient';
 import type { LlmTimings } from '../llm/types';
-import type { RoundTrip, RoundTripCause, RoundTripStatus } from '../trace/types';
+import type { RoundTrip, RoundTripCause, RoundTripStatus, RoundTripTarget } from '../trace/types';
 
 /** How often a running round trip's reply so far is handed to `onUpdate`. */
 export const PROGRESS_MS = 250;
@@ -36,12 +36,37 @@ export function purposeOf(path: string, cause: RoundTripCause): string {
       return cause === 'warmup' ? 'is the model loaded' : 'loaded window';
     case '/api/chat':
       if (cause === 'warmup') return 'load the model';
-      return cause === 'chat' ? 'chat answer' : 'explanation';
+      return answerPurpose(cause);
     case '/api/tags':
       return 'list models';
     default:
       return path;
   }
+}
+
+/** Why an answer was asked for: a chat question or an explanation. */
+export function answerPurpose(cause: RoundTripCause): string {
+  return cause === 'chat' ? 'chat answer' : 'explanation';
+}
+
+/**
+ * A round trip that is not a fetch (PR 12.2), such as a request to the
+ * Claude Code helper over native messaging: what the debug window shows for it.
+ */
+export interface TrackedTripInfo {
+  target: RoundTripTarget;
+  method: string;
+  endpoint: string;
+  model?: string;
+  messages?: { role: string; content: string }[];
+  bytesSent: number;
+}
+
+/** Tells the log how a tracked round trip goes. Calls after `end` do nothing. */
+export interface TrackedRoundTrip {
+  /** A piece of the reply arrived. */
+  received(text: string): void;
+  end(status: RoundTripStatus, details?: { error?: unknown; timings?: LlmTimings }): void;
 }
 
 /** One round trip as it is being recorded. */
@@ -51,6 +76,8 @@ interface Entry {
   startedAt: number;
   /** The reply's text, kept for /api/chat only. */
   body?: string;
+  /** The reply so far, for a tracked round trip (PR 12.2). */
+  text?: string;
   /** When onUpdate last heard about it, from the log's clock. */
   toldAt?: number;
 }
@@ -82,6 +109,8 @@ export interface RoundTripLog {
   ): Promise<Response>;
   /** Records a request refused before it was sent. */
   refuse(url: string, init: RequestInit | undefined, error: unknown): void;
+  /** Records a round trip that is not a fetch (PR 12.2), as it starts. */
+  track(info: TrackedTripInfo): TrackedRoundTrip;
   /** The round trips so far, timed from `origin` (default: when the log was made). */
   list(origin?: number): RoundTrip[];
 }
@@ -228,6 +257,7 @@ export function createRoundTripLog(
       if (reply) trip.reply = reply;
       if (thinking) trip.thinking = thinking;
     }
+    if (running && entry.text) trip.reply = entry.text;
     entry.toldAt = now();
     try {
       // `log` is made below; a round trip can only start after that.
@@ -279,6 +309,7 @@ export function createRoundTripLog(
       if (thinking) entry.trip.thinking = thinking;
       if (timings) entry.trip.timings = timings;
     }
+    if (entry.text) entry.trip.reply = entry.text;
     tell(entry);
   };
 
@@ -352,6 +383,42 @@ export function createRoundTripLog(
     },
     refuse(url, init, error) {
       end(begin(url, init), 'refused', error);
+    },
+    track({ target, method, endpoint, model, messages, bytesSent }) {
+      const entry: Entry = {
+        startedAt: now(),
+        trip: {
+          id: `${group}:${++count}`,
+          target,
+          method,
+          endpoint,
+          purpose: answerPurpose(cause),
+          cause,
+          startMs: 0,
+          durationMs: 0,
+          status: 'running',
+          bytesSent,
+          bytesReceived: 0,
+          ...(model && { model }),
+          ...(messages && { messages }),
+        },
+        text: '',
+      };
+      entries.push(entry);
+      tell(entry);
+      return {
+        received(text) {
+          if (entry.trip.status !== 'running') return;
+          entry.text += text;
+          entry.trip.bytesReceived += new TextEncoder().encode(text).length;
+          if (now() - (entry.toldAt ?? 0) >= PROGRESS_MS) tell(entry);
+        },
+        end(status, details = {}) {
+          if (entry.trip.status !== 'running') return;
+          if (details.timings) entry.trip.timings = details.timings;
+          end(entry, status, details.error);
+        },
+      };
     },
     list(from = origin) {
       return entries.map(({ trip, startedAt }) => ({

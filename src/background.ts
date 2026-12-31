@@ -291,8 +291,8 @@ const ollamaStatus = createOllamaStatus({
   prTabOpen,
   check: async () => {
     const settings = await getSettings();
-    // Chrome's built-in model needs no Ollama (PR 11.13): no banner for it.
-    if (settings.modelServer === 'chrome') return { state: 'up' as const };
+    // Chrome's built-in model (PR 11.13) and Claude (PR 12.2) need no Ollama: no banner for them.
+    if (settings.modelServer !== 'ollama') return { state: 'up' as const };
     try {
       // /api/tags: one request says whether Ollama answers and has the model.
       const models = await createLlmClient(settings).listModels();
