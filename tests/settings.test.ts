@@ -158,21 +158,70 @@ describe('settings', () => {
       expect((await getSettings(storage)).modelServer).toBe('claude');
     });
 
-    it('sends Claude its own models, and gives way when Model names an Ollama one (PR 12.2)', () => {
-      const claude = { ...DEFAULT_SETTINGS, modelServer: 'claude' as const, contextTokens: 8192 };
-      expect(serverSettings({ ...claude, model: 'sonnet', chatModel: 'opus' })).toEqual({
-        ...claude,
-        model: 'sonnet',
-        chatModel: 'opus',
-        contextTokens: 0,
-      });
-      const fromOllama = serverSettings({
-        ...claude,
+    it('sends Claude its own models, keeping the Ollama ones saved apart (PR 12.3)', () => {
+      const claude = {
+        ...DEFAULT_SETTINGS,
+        modelServer: 'claude' as const,
+        claudeAccepted: true,
+        model: 'qwen2.5-coder:7b',
+        chatModel: 'qwen2.5-coder:14b',
+        contextTokens: 8192,
+      };
+      const used = serverSettings(claude);
+      expect(used).toEqual({ ...claude, model: 'haiku', chatModel: 'sonnet', contextTokens: 0 });
+      expect(chatSettings(used).model).toBe('sonnet');
+      expect(
+        serverSettings({ ...claude, claudeModel: 'opus', claudeChatModel: 'haiku' }),
+      ).toMatchObject({ model: 'opus', chatModel: 'haiku' });
+      // The Ollama models are still there for when Ollama is picked again.
+      expect(serverSettings({ ...claude, modelServer: 'ollama' })).toMatchObject({
         model: 'qwen2.5-coder:7b',
         chatModel: 'qwen2.5-coder:14b',
       });
-      expect(fromOllama).toMatchObject({ model: 'haiku', chatModel: '', contextTokens: 0 });
-      expect(chatSettings(fromOllama).model).toBe('haiku');
+    });
+
+    it('defaults to Haiku for explanations and Sonnet for the chat (PR 12.3)', () => {
+      expect(DEFAULT_SETTINGS).toMatchObject({
+        claudeModel: 'haiku',
+        claudeChatModel: 'sonnet',
+        claudeAccepted: false,
+      });
+    });
+
+    it('saves Opus, Sonnet or Haiku, refuses others, and reads an unknown one as Haiku (PR 12.3)', async () => {
+      const storage = fakeStorage();
+      await saveSettings({ claudeModel: 'opus', claudeChatModel: 'haiku' }, storage);
+      expect(await getSettings(storage)).toMatchObject({
+        claudeModel: 'opus',
+        claudeChatModel: 'haiku',
+      });
+      await expectRejectedFields(
+        saveSettings(
+          { claudeModel: 'qwen2.5-coder:7b' as 'haiku', claudeChatModel: 'gpt' as 'haiku' },
+          storage,
+        ),
+        ['claudeModel', 'claudeChatModel'],
+      );
+      storage.data[storageKey('claudeModel')] = 'claude-3-opus';
+      storage.data[storageKey('claudeChatModel')] = 7;
+      expect(await getSettings(storage)).toMatchObject({
+        claudeModel: 'haiku',
+        claudeChatModel: 'sonnet',
+      });
+    });
+
+    it('does not use Claude until its notice is accepted (PR 12.3)', async () => {
+      const notAccepted = { ...DEFAULT_SETTINGS, modelServer: 'claude' as const };
+      expect(serverSettings(notAccepted)).toEqual({ ...notAccepted, modelServer: 'ollama' });
+      const storage = fakeStorage();
+      await saveSettings({ modelServer: 'claude', claudeAccepted: true }, storage);
+      const saved = await getSettings(storage);
+      expect(saved.claudeAccepted).toBe(true);
+      expect(serverSettings(saved).modelServer).toBe('claude');
+      await expectRejectedFields(
+        saveSettings({ claudeAccepted: 'yes' as unknown as boolean }, storage),
+        ['claudeAccepted'],
+      );
     });
   });
 
@@ -231,6 +280,11 @@ describe('settings', () => {
         model: '',
         // "Same as explanations" (PR 9.14).
         chatModel: '',
+        // Claude: the fastest explains, a balanced one chats, and nothing is
+        // sent until the notice is accepted (PR 12.3).
+        claudeModel: 'haiku',
+        claudeChatModel: 'sonnet',
+        claudeAccepted: false,
         chatOpensIn: 'page',
         temperature: 0.2,
         // One sentence per section arrives sooner (PR 8.4, PR 9.8).
@@ -292,6 +346,9 @@ describe('settings', () => {
         llmUrl: 'http://127.0.0.1:8080',
         model: 'qwen2.5-coder:1.5b',
         chatModel: 'qwen2.5-coder:7b',
+        claudeModel: 'opus' as const,
+        claudeChatModel: 'opus' as const,
+        claudeAccepted: true,
         chatOpensIn: 'page' as const,
         temperature: 0.7,
         maxResponseTokens: 2048,
