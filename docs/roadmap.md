@@ -16,6 +16,7 @@ This roadmap breaks the project into **milestones** and **PRs**.
 | Build | Vite, one entry per extension part, `manifest.json` copied from `public/` | Fast builds and a watch mode for reloading the extension, with no extra plugin while the manifest is static |
 | Unit tests | Vitest + jsdom | Fast, works with TypeScript, can test DOM code against saved HTML fixtures |
 | Local LLM | Ollama HTTP API (`/api/tags`, `/api/chat`) | Easy to install on a laptop, streams responses, many code models available |
+| Claude (optional, Milestone 12) | The user's own Claude Code (`claude -p`), reached through a Chrome native messaging helper | Uses the Claude subscription the user is already signed in to, through Anthropic's own sign-in, so the extension never holds a token or key |
 | UI inside GitHub | Shadow DOM | Keeps GitHub's CSS from breaking our popup and keeps ours from breaking GitHub |
 
 All calls to the LLM go through the extension's **service worker**, not the content script. That keeps the LLM address out of the GitHub page and avoids most CORS problems.
@@ -113,6 +114,13 @@ Each roadmap PR marks itself **Done** here (and in its heading) in the PR itself
 | 11.13 | Chrome's built-in model as an optional fallback | Medium | Not started |
 | 11.14 | Save at the top of settings, chat on the page by default, and the clicked code in the chat | Small | ✅ Done ([#83](https://github.com/larry94555/PR-explainer/pull/83)) |
 | 11.15 | Read GitHub's new Files changed markup | Small | ✅ Done ([#84](https://github.com/larry94555/PR-explainer/pull/84)) |
+| 12.0 | Plan Milestone 12 | Small | ✅ Done ([#85](https://github.com/larry94555/PR-explainer/pull/85)) |
+| 12.1 | Helper that runs Claude Code on the laptop | Medium | Not started |
+| 12.2 | Claude Code client behind `LlmClient` | Medium | Not started |
+| 12.3 | Pick Ollama or Claude, and Opus, Sonnet or Haiku | Medium | Not started |
+| 12.4 | Say clearly when code leaves the laptop | Small | Not started |
+| 12.5 | Fit Ollama-only features to Claude | Medium | Not started |
+| 12.6 | Claude models in the Speed test and ratings | Small | Not started |
 
 ## Milestone overview
 
@@ -129,6 +137,7 @@ Each roadmap PR marks itself **Done** here (and in its heading) in the PR itself
 | 9 | Two-second answers | Click a line and the whole explanation appears at once within 2 seconds, and a debug window shows every round trip to the local LLM with its prompt, reply and time |
 | 10 | Answers ready before you click | Open a PR, keep reading, and the lines you click are already explained: the toolbar badge shows how much of the PR is done, and a click on a done line is answered at once from the cache |
 | 11 | Snappy and dependable | A request starts as the mouse goes down, background work pauses on battery and skips generated files, a stopped Ollama shows one banner and recovers by itself, the chat sits in Chrome's side panel, and each answer can be copied, pinned and rated |
+| 12 | Claude through your subscription | On the settings page, switch **Model server** from Ollama to **Claude (your subscription)**, pick **Sonnet**, and click a line: the popup says the code was sent to Anthropic and explains it with Claude; switch to **Haiku** for speed or **Opus** for depth, or back to Ollama to keep code on the laptop |
 
 ---
 
@@ -1359,11 +1368,104 @@ At 6.4 tokens per second, 2 seconds is about 12 tokens, so `deepseek-r1:7b` on t
   3. Click the code of an added line and confirm the popup opens beside it and explains the line. Repeat on a removed line and an unchanged line, and confirm the popup's header names the right line number.
   4. Drag across a few lines and confirm the block is explained as a whole.
 
+
+## Milestone 12: Claude through your subscription
+
+**Goal:** besides Ollama and Chrome's built-in model, explanations and the chat can use Claude, paid for by the Claude subscription (Pro or Max) you already have, with your choice of **Opus**, **Sonnet** or **Haiku**. Ollama stays the default, and nothing is sent to Anthropic until you pick Claude and confirm that PR code will leave the laptop.
+
+**Demo:** Run `npm run helper:install` once. On the settings page, set **Model server** to **Claude (your subscription)**: the page says Claude Code is installed and signed in, and asks you to confirm that code from the PRs you click will be sent to Anthropic. Pick **Haiku** for explanations and **Sonnet** for the chat, and click a line: the popup's header says **Claude Haiku · sent to Anthropic** and explains the line. Ask a question in the chat and Sonnet answers. Switch **Model** to **Opus** and press **Regenerate** for a deeper answer. Set **Model server** back to **Ollama**, and the next click is answered on the laptop again.
+
+**How the extension reaches your subscription.** Anthropic's [Claude Code legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) says a subscription's sign-in (OAuth) is for Claude Code and Anthropic's own apps, and that other tools must not offer a Claude.ai sign-in, collect or store its tokens, or send requests with a subscription's credentials. It also says this does not stop a person from signing in to the unmodified Claude Code program with their own subscription. So the extension does not talk to Anthropic itself. A Chrome extension cannot start programs, but Chrome's [native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) lets it talk to a small helper program registered on the laptop. The helper runs your own Claude Code (`claude -p`), which you sign in to through Anthropic's own flow (`claude auth login`). The extension never sees a token, a key or a password.
+
+**What this means in practice.**
+- This is for your own use on your own laptop. If the extension is ever shared with other people, each of them would run their own Claude Code with their own plan; Anthropic's terms are less clear for that case, and an Anthropic API key (see *Ideas after 1.0*) is the route Anthropic asks other people's tools to use.
+- Every explanation and chat message counts against your plan's usage limits, as if you had typed it into Claude Code. Explain on hover and Explain ahead could use a lot of it in the background, so they are off while Claude is picked unless you turn them on (PR 12.5).
+- Each request starts Claude Code, which adds a second or so before the model starts writing. PR 12.1 measures it.
+- When Claude is picked, the code you click, the lines around it, the function it sits in, and the PR's title and description are sent to Anthropic, under the terms and privacy settings of your Claude account (including whether your chats may be used to train models). That includes code from private repositories. The extension says so before the first request and on every answer (PR 12.4).
+- The network guard from PR 7.4 does not change: the extension itself still sends requests only to GitHub and to this computer. Claude Code, started by the helper, is what talks to Anthropic.
+
+**Order.** 12.1 and 12.2 can be written side by side, since 12.2 tests against a fake helper. 12.3 needs 12.2. 12.4 and 12.5 need 12.3. 12.6 comes last.
+
+### PR 12.0: Plan Milestone 12 (Small) ✅ Done
+- **Status:** Done ([#85](https://github.com/larry94555/PR-explainer/pull/85)).
+- **Why it's needed:** Larry asked for Claude through his subscription, as a choice next to Ollama, with Opus, Haiku or Sonnet. That is a new way to reach a model, a new program on the laptop, new settings and a change to the promise that code never leaves the laptop, which is far more than one 20-minute review.
+- **Problem it solves:** Adds this milestone to the roadmap and the matching feature to `features.md`: how the extension reaches the subscription within Anthropic's terms, what it costs in usage and privacy, its order, and PRs 12.1 to 12.6. No code changes.
+- **Unit tests added:** None (documentation only).
+- **How to test:** Read this section, the milestone overview and the PR status table, and confirm each PR is Small or Medium and lists why it is needed, the problem it solves, its unit tests and how to test it.
+
+### PR 12.1: Helper that runs Claude Code on the laptop (Medium)
+- **Why it's needed:** A Chrome extension cannot start a program, and it must not hold a subscription's credentials. A native messaging helper can start Claude Code, which holds them itself.
+- **Problem it solves:** A new `helper/` folder with `claudeHost.ts`, a small Node program that speaks Chrome's native messaging (each message is JSON with a 4-byte length in front). Given `{ type: "chat", model, system, messages }` it runs `claude -p` with `--model <opus|sonnet|haiku>` (Claude Code's aliases, so each follows the newest version Claude Code offers), `--system-prompt` set to the extension's own prompt, `--output-format stream-json --verbose --include-partial-messages`, `--tools ""` (Claude cannot read files or run commands), `--strict-mcp-config` (no MCP servers), `--permission-mode dontAsk`, `--max-turns 1` and `--no-session-persistence`, in an empty folder of its own, so no project's hooks, MCP servers or `CLAUDE.md` load. It does not use `--bare`, because bare mode signs in only with an API key, not the subscription. The prompt goes in on stdin, never on the command line. `ANTHROPIC_API_KEY` is taken out of Claude Code's environment, so the subscription is used, not a key that happens to be set. It sends back each piece of text as it is written, then the model Claude Code reports, whether the answer was cut off, and the time and token counts from the final `result` message. When the extension closes the connection (**Stop**), the helper ends Claude Code. `{ type: "status" }` runs `claude --version` and `claude auth status` and says whether Claude Code is installed and signed in, and with which kind of account. An error is passed on by kind: not installed, not signed in, signed in with a Console account rather than a subscription, usage limit reached (with the time it resets, when Claude Code says), model not found, and other. `npm run helper:install` registers the helper with Chrome for this user (a manifest file on macOS and Linux, a registry key under `HKEY_CURRENT_USER` on Windows, with a `.cmd` wrapper that runs Node), allowing only this extension's ID; `npm run helper:uninstall` removes it. `public/manifest.json` gains a `key`, so the unpacked extension's ID is the same on every laptop and the helper can name it. Nothing in the extension changes yet.
+- **Unit tests added:** `claudeHost.test.ts` checks the message framing both ways (a message split across reads, two in one read, a message over 1 MB refused), the exact arguments built for each model (no `--bare`, the prompt never in them), `ANTHROPIC_API_KEY` removed from the environment, the empty working folder, text pieces read from `stream_event` lines and the end from the `result` line, `is_error` results mapped to each error kind, a closed connection ending Claude Code, and `status` for installed and signed in, not installed, and not signed in. Claude Code is replaced by a fake program that prints saved `stream-json` output. `helperInstall.test.ts` checks the manifest's path, name and allowed origin on each system, the registry command on Windows, and that uninstall removes what install wrote. `manifest.test.ts` checks the `key` gives the expected extension ID.
+- **How to test (Windows 11, Command Prompt):**
+  1. Run `npm install` if you have not since the last pull, then `npm test`. Confirm all tests pass. Run `npm run lint` and `npm run build` and confirm both succeed.
+  2. Install Claude Code if you have not, run `claude auth login`, and sign in with your Claude account (not a Console account).
+  3. Run `npm run helper:install` and confirm it prints where it registered the helper and the extension ID it allows.
+  4. Run `node scripts/helperSmoke.ts haiku "Say hello"` (which talks to the helper the way Chrome does) and confirm the reply streams in, followed by the model name and the time. Note the time to the first word in the PR description.
+  5. Run `npm run helper:uninstall` and confirm step 4 now says the helper is not registered, then install it again.
+
+### PR 12.2: Claude Code client behind `LlmClient` (Medium)
+- **Why it's needed:** Explanations, hunks, the chat, Explain ahead and the Speed test all go through the `LlmClient` interface. A client for the helper lets all of them use Claude without changing them.
+- **Problem it solves:** A new `src/llm/claudeCodeClient.ts` implements `LlmClient` over `chrome.runtime.connectNative`, one port per request. `chat()` and `chatStream()` send the system prompt and messages and read the pieces back; **Stop** disconnects the port. `listModels()` returns the three models (`opus`, `sonnet`, `haiku`, named **Claude Opus**, **Claude Sonnet** and **Claude Haiku**). `modelContext()` gives the models' context window from a small table, and the reply's real model name, which Claude Code reports, is what the cache key, ratings and popup use. The Ollama-only calls (`loadedModels`, `runningModels`, `loadModel`, `loadedContextTokens`) return nothing and do nothing. Temperature and **Max response length** are not sent, since Claude Code does not take them; **Max response length** is still kept by stopping the read at about that length and reporting the answer as cut off, as PR 11.13 does for Chrome's built-in model. New `LlmError` kinds `helper-missing`, `claude-signed-out` and `usage-limit` join the existing ones, and `describeLlmError` gives each a fix (run `npm run helper:install`; run `claude auth login`; the limit resets at a given time, or switch to Ollama). The manifest gains the `nativeMessaging` permission, which Chrome adds without an install warning for an unpacked extension. `createLlmClient` builds it when **Model server** is `claude`, which nothing can choose yet.
+- **Unit tests added:** `claudeCodeClient.test.ts` (fake `connectNative` port) checks a non-streaming and a streaming answer, **Stop** disconnecting the port, the length cut-off, the three models listed, the context table, the reply's model name used, each helper error mapped to its `LlmError` kind, a port that disconnects with Chrome's "native host not found" error mapped to `helper-missing`, and the Ollama-only calls doing nothing. `describeLlmError.test.ts` checks the three new messages and their fixes. `manifest.test.ts` checks the new permission. `networkGuard.test.ts` still passes unchanged.
+- **How to test (Windows 11, Command Prompt):**
+  1. Run `npm install` if you have not since the last pull, then `npm test`. Confirm all tests pass. Run `npm run lint` and `npm run build` and confirm both succeed.
+  2. With the helper installed (PR 12.1), reload the extension at `chrome://extensions` and confirm it loads with no error.
+  3. Open the service worker console from `chrome://extensions` and run `await chrome.storage.local.set({ modelServer: 'claude', model: 'haiku' })`, then click a line on a PR. Confirm an answer comes back, and the debug window shows the request with **Claude Haiku**.
+  4. Run `npm run helper:uninstall`, click another line, and confirm the popup says the helper is not installed and how to install it. Install it again and set `modelServer` back to `'ollama'`.
+
+### PR 12.3: Pick Ollama or Claude, and Opus, Sonnet or Haiku (Medium)
+- **Why it's needed:** The choice has to be on the settings page, next to the models, with the state of Claude Code shown where it is chosen, and a clear warning before the first request leaves the laptop.
+- **Problem it solves:** **Model server** gains a third choice, **Claude (your subscription)**, after **Ollama** and **Chrome built-in**. With it picked, the page shows Claude Code's state from the helper's `status` (helper not installed, with the command; Claude Code not installed or not signed in, with the command; signed in with a Console account, which bills per use rather than the plan; or ready, with the account type), and **Model** and **Chat model** become dropdowns of **Claude Opus**, **Claude Sonnet** and **Claude Haiku**, with a line on each (Haiku: fastest and lightest on usage limits; Sonnet: a good balance; Opus: the most thorough, slowest, and uses limits fastest). Explanations default to **Haiku**, for speed, and the chat to **Sonnet**; the Ollama models stay saved and come back when Ollama is picked again. The first time Claude is picked, a notice in the page (not a browser dialog) says that the code you click, the code around it and the PR's title and description will be sent to Anthropic, including code from private repositories, under your Claude account's terms and privacy settings, and that it counts against your plan's usage limits; nothing is saved until you press **Use Claude**, and **Cancel** puts Model server back. **Test connection** sends a short request to the picked model. The settings are saved with **Save**, as the others are. The Ollama-only parts of the page (Ollama URL, GPU check, Make Ollama faster, keep loaded for) are hidden while Claude is picked, as with Chrome built-in, and the page does not ask Ollama for anything.
+- **Unit tests added:** `optionsPage.test.ts` checks the new choice and its place, each Claude Code state and its fix, the two model dropdowns with their defaults and descriptions, the Ollama models kept, the notice shown on the first pick only, **Cancel** putting Model server back with nothing saved, **Use Claude** saving it, Test connection, and no Ollama request while Claude is picked. `settings.test.ts` checks `modelServer: 'claude'`, the model and chat model defaults, an unknown model falling back to Haiku, and that the notice was accepted.
+- **Screenshots:** the settings page with Claude picked in each Claude Code state, the notice, and the model dropdowns, light and dark.
+- **How to test (Windows 11, Command Prompt):**
+  1. Run `npm install` if you have not since the last pull, then `npm test`. Confirm all tests pass. Run `npm run lint` and `npm run build` and confirm both succeed.
+  2. Reload the extension, open its settings, and set **Model server** to **Claude (your subscription)**. Confirm the notice about code leaving the laptop appears. Press **Cancel** and confirm Model server is back on Ollama.
+  3. Pick Claude again and press **Use Claude**. Confirm the page says Claude Code is ready and names your account type, and that **Model** shows Haiku and **Chat model** shows Sonnet. Click **Test connection** and confirm it succeeds. Click **Save**.
+  4. Click a line on a PR and confirm Haiku answers. Change **Model** to **Opus**, save, press **Regenerate**, and confirm Opus answers.
+  5. Run `claude auth logout`, reopen the settings, and confirm the page says Claude Code is not signed in and how to fix it. Sign in again.
+
+### PR 12.4: Say clearly when code leaves the laptop (Small)
+- **Why it's needed:** Until now the extension promised that code never leaves the laptop. With Claude picked that is no longer true, and every place that makes the promise, and every answer, should say so plainly.
+- **Problem it solves:** While Claude is picked, the popup's header and the chat's header name the model with **· sent to Anthropic** (for example **Claude Haiku · sent to Anthropic**), with a tooltip saying what was sent; the toolbar button's tooltip says **Using Claude: code you click is sent to Anthropic**. An answer from the cache made by Claude says so too, even after switching back to Ollama. `PRIVACY.md` gets a **When you pick Claude** section: what is sent and when, that it goes through your own Claude Code to Anthropic under your Claude account's terms and privacy settings, that the extension never sees your sign-in, and that the network guard is unchanged because the extension itself still sends nothing outside GitHub and this computer. `README.md`, the manifest's description and `docs/InstallingExtension.md` (a section on installing the helper and signing in to Claude Code) stop saying the extension only uses a local model.
+- **Unit tests added:** `popup.test.ts` and `chatPanel.test.ts` check the **sent to Anthropic** label and tooltip with Claude, its absence with Ollama and Chrome built-in, and a cached Claude answer still labelled after switching back. `toggle.test.ts` checks the tooltip. `manifest.test.ts` checks the new description.
+- **Screenshots:** the popup and chat with a Claude answer, light and dark (the demo page, `npm run demo:popup`, which gains a **Claude** state).
+- **How to test (Windows 11, Command Prompt):**
+  1. Run `npm install` if you have not since the last pull, then `npm test`. Confirm all tests pass. Run `npm run lint` and `npm run build` and confirm both succeed.
+  2. With Claude picked, click a line and confirm the popup's header says **· sent to Anthropic**, and hovering it says what was sent. Open the chat and confirm its header says the same.
+  3. Hover the toolbar button and confirm its tooltip says code is sent to Anthropic.
+  4. Switch to Ollama, click the same line, and confirm the cached answer is still labelled as sent to Anthropic. Press **Regenerate** and confirm the new answer is not.
+  5. Read the new section of `PRIVACY.md` and confirm it matches what you saw.
+
+### PR 12.5: Fit Ollama-only features to Claude (Medium)
+- **Why it's needed:** Much of the extension assumes a local model: loading it ahead of the first click, keeping it in memory, a banner when Ollama stops, and background work that is free apart from battery. With Claude, background work uses up the plan's limits, and Ollama's status means nothing.
+- **Problem it solves:** While Claude is picked: no warm-up, keep-alive or model loading (PRs 8.3 and 11.6), and no Ollama banner; instead, when the helper is missing, Claude Code is signed out or the usage limit is reached, one banner over the diff says so with the fix (and for the limit, when it resets, and **Use Ollama until then**), and background work pauses until it is fixed. **Explain on hover** and **Explain ahead** are off while Claude is picked, with a line saying each request counts against your plan's limits; turning one on asks once and then remembers it for Claude, and the Ollama setting is kept apart. The prompt budget (PR 6.2) is 32,000 tokens for Claude, a little more file and PR description than Ollama gets by default, but far below the model's window, to keep each request light on the plan; **Context size** can raise it. Only one request runs at a time, as with Ollama, so a click still cancels background work first. The debug window shows Claude requests with their time to the first word, which includes starting Claude Code.
+- **Unit tests added:** `warmup.test.ts` checks nothing is loaded with Claude. `ollamaStatus.test.ts` and `statusBanner.test.ts` check no Ollama banner with Claude, and the Claude banner for each error kind, with the reset time and **Use Ollama until then**, going away once a request succeeds. `explainAhead.test.ts` and `prefetch.test.ts` check background work is off with Claude by default, on once accepted, the Ollama setting kept apart, and paused while the banner shows. `tokenBudget.test.ts` checks the 32,000-token budget and that Context size raises it. `optionsPage.test.ts` checks the usage line next to the two settings and the one-time question.
+- **Screenshots:** the banner for the usage limit, and the settings page's hover and Explain ahead lines with Claude picked.
+- **How to test (Windows 11, Command Prompt):**
+  1. Run `npm install` if you have not since the last pull, then `npm test`. Confirm all tests pass. Run `npm run lint` and `npm run build` and confirm both succeed.
+  2. With Claude picked, open a PR's Files changed tab and confirm the debug window shows no warm-up request and no request until you click.
+  3. Rest the pointer on a line and confirm nothing is explained ahead. Turn on **Explain on hover** in the settings, accept the question, and confirm hovering now starts a request. Switch to Ollama and confirm the Ollama hover setting is as it was.
+  4. Run `npm run helper:uninstall`, click a line, and confirm one banner says the helper is missing, with the command. Install it again, click again, and confirm the banner goes away.
+
+### PR 12.6: Claude models in the Speed test and ratings (Small)
+- **Why it's needed:** Haiku, Sonnet and Opus differ a lot in speed and depth, and the Speed test and ratings (PRs 9.9, 11.11 and 11.12) are how this project decides which model to use. They should show the Claude models next to the local ones.
+- **Problem it solves:** With Claude picked, the Speed test times one short explanation on each of the three models (it says first that this sends three requests and counts against the plan's limits), shows each one's time to the first word and to the whole answer, and its **Liked** share from ratings, which now name the Claude model. **Use this model** sets the explanation model. `npm run bench -- --server claude` times the three models through the helper and adds them to `docs/latency.md` beside the Ollama models, so the report shows what Claude costs in time.
+- **Unit tests added:** `speedTest.test.ts` checks the three Claude models are timed, the warning before it starts, and Use this model. `ratings.test.ts` checks ratings named by the Claude model and their Liked share. `benchArgs.test.ts` and `benchStats.test.ts` check `--server claude` and its rows in the report.
+- **Screenshots:** the Speed test table with the three Claude models, light and dark.
+- **How to test (Windows 11, Command Prompt):**
+  1. Run `npm install` if you have not since the last pull, then `npm test`. Confirm all tests pass. Run `npm run lint` and `npm run build` and confirm both succeed.
+  2. With Claude picked, click **Speed test** on the settings page, confirm the warning, and confirm a row for each of Haiku, Sonnet and Opus with its times.
+  3. Rate a few Claude answers, run the Speed test again, and confirm the **Liked** column counts them.
+  4. Run `npm run bench -- --server claude` and confirm `docs/latency.md` gains rows for the three models.
+
 ---
 
 ## Ideas after 1.0
 These are not planned yet and would each get their own milestone:
 - Support other local servers (LM Studio, llama.cpp server) through the `LlmClient` interface.
+- Claude through an Anthropic API key (pay per use) as well as the subscription, for anyone the extension is shared with: a key is what Anthropic asks other people's tools to use, and it needs no helper on the laptop.
 - "Explain this whole file" and "Summarize this PR" buttons.
 - Turn a concern into a draft GitHub review comment with one click.
 - Firefox support.
