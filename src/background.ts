@@ -57,7 +57,6 @@ import {
   saveSettings,
   serverSettings,
   backgroundAllowed,
-  CLAUDE_BACKGROUND_OFF,
   CLAUDE_CONSENT_KEY,
   claudeConsentOf,
   storageKey,
@@ -238,20 +237,13 @@ const explainQueue = createPrefetchQueue<ExplainPayload, ExplainResult | HunkRes
   onChange: () => savedQueue.changed(),
   // Every answer and failure says whether Ollama is up (PR 11.6).
   // A click that failed while Ollama is down may offer the built-in model (PR 11.13).
-  run: async (payload, options) => {
-    // With Claude, only clicks send code (review on #88); the queue is paused
-    // for the rest, and this catches one that started as the server changed.
-    if (!backgroundAllowed(await workerSettings(), options.priority)) {
-      return {
-        status: 'failed',
-        message: CLAUDE_BACKGROUND_OFF,
-        fix: 'Click the line to explain it.',
-      };
-    }
-    return payload.hunk
+  // With Claude, only clicks send code (review on #88): the queue is paused
+  // for the rest, and each handler refuses background work on the same
+  // settings it then uses (the job's priority travels in `options`).
+  run: async (payload, options) =>
+    payload.hunk
       ? noteResult(await explainHunk(payload, options))
-      : withOffer(noteResult(await explain(payload, options)));
-  },
+      : withOffer(noteResult(await explain(payload, options))),
   failed: (result) => result.status === 'failed',
   cached: (result) =>
     result.status === 'hunk'

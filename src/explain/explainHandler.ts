@@ -68,7 +68,7 @@ import { createRoundTripLog, type RoundTripLog, type RoundTripSink } from '../ne
 import type { LoadedWindowMemory } from '../llm/loadedWindow';
 import { chooseNumCtx } from '../llm/numCtx';
 import type { ChatMessage, LlmClient, LlmErrorKind, LlmTimings } from '../llm/types';
-import type { Settings } from '../settings';
+import { backgroundAllowed, CLAUDE_BACKGROUND_OFF, type Settings } from '../settings';
 import { cachedKind, explainCacheKey, type CachedKind, type ExplainCache } from './explainCache';
 import type { FileContext, PrInfo } from './explainPrompt';
 import { buildFittedExplainPrompt, type PromptReport } from './fitPrompt';
@@ -227,6 +227,11 @@ export interface ExplainStreamOptions {
   onChunk?(text: string): void;
   /** Cancels the request (the popup's Stop button, or the popup closing). */
   signal?: AbortSignal;
+  /**
+   * The queue job's priority as it runs (review on #88): a click, or
+   * background work, which Claude does not get. Left out: a click.
+   */
+  priority?: string;
 }
 
 export interface ExplainDeps {
@@ -328,10 +333,16 @@ export function createTaskRecorder(now: () => number) {
   };
 }
 
+/** What a background job with Claude answers instead (review on #88). */
+export const CLAUDE_BACKGROUND_FAILURE = Object.freeze({
+  message: CLAUDE_BACKGROUND_OFF,
+  fix: 'Click the line to explain it.',
+});
+
 export function createExplainHandler(deps: ExplainDeps) {
   return async (
     payload: ExplainPayload,
-    { onChunk, signal }: ExplainStreamOptions = {},
+    { onChunk, signal, priority = 'click' }: ExplainStreamOptions = {},
   ): Promise<ExplainResult> => {
     if (typeof payload?.context !== 'string' || !payload.context.trim()) {
       throw new Error('explain needs a non-empty context');
@@ -353,6 +364,12 @@ export function createExplainHandler(deps: ExplainDeps) {
       ].sort((a, b) => a.startMs - b.startMs),
     });
     const settings = await tasks.time('settings', 'Read settings', () => deps.getSettings());
+    // With Claude, only clicks send code (review on #88). Checked on the
+    // settings this request goes on to use, so a change of Model server
+    // while it waited cannot send a background job to Anthropic.
+    if (!backgroundAllowed(settings, priority)) {
+      return { status: 'failed', ...CLAUDE_BACKGROUND_FAILURE, trace: trace() };
+    }
     const { cache } = deps;
     // Recorded only when the server was asked, not when the size was known.
     let lookedUp = false;

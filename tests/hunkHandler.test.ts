@@ -237,3 +237,68 @@ describe('explaining a whole hunk in one request', () => {
     });
   });
 });
+
+describe('background work with Claude (review on #88)', () => {
+  const CLAUDE: Settings = { ...SETTINGS, modelServer: 'claude', model: 'haiku' };
+
+  // Model server moves to Claude after the queue started the job: the
+  // handler's own read of the settings is the one that decides.
+  function switching() {
+    const env = setup([part(1), part(2), part(3)].join('\n'));
+    const reads: Settings[] = [SETTINGS, CLAUDE];
+    const createClient = vi.fn(env.deps.createClient);
+    const deps: ExplainDeps = {
+      ...env.deps,
+      getSettings: async () => reads.shift() ?? CLAUDE,
+      createClient,
+    };
+    return { ...env, deps, createClient };
+  }
+
+  it('sends no hover or Explain ahead line to Claude, on the settings the handler reads', async () => {
+    for (const priority of ['hovered', 'on-screen', 'near-screen', 'rest']) {
+      const env = switching();
+      // What an earlier check would have seen.
+      expect((await env.deps.getSettings()).modelServer).toBe('ollama');
+      const result = await createExplainHandler(env.deps)(
+        { context: LINES[0]!.context, pr: PR, cause: 'hover' },
+        { priority },
+      );
+      expect(result).toMatchObject({
+        status: 'failed',
+        message: 'Explain on hover and Explain ahead are off while Claude is picked.',
+      });
+      expect(env.createClient).not.toHaveBeenCalled();
+      expect(env.chatStream).not.toHaveBeenCalled();
+    }
+  });
+
+  it('sends no hunk to Claude', async () => {
+    const env = switching();
+    await env.deps.getSettings();
+    const result = await createHunkExplainHandler(env.deps)(ask(), { priority: 'on-screen' });
+    expect(result).toMatchObject({ status: 'failed' });
+    expect(env.createClient).not.toHaveBeenCalled();
+    // Without a priority, as from a direct call, a hunk still counts as background.
+    const again = await createHunkExplainHandler(env.deps)(ask());
+    expect(again).toMatchObject({ status: 'failed' });
+    expect(env.chatStream).not.toHaveBeenCalled();
+  });
+
+  it('still sends a click, and a background job a click joined, to Claude', async () => {
+    const env = switching();
+    await env.deps.getSettings();
+    const result = await createExplainHandler(env.deps)(
+      { context: LINES[0]!.context, pr: PR, cause: 'hover' },
+      { priority: 'click' },
+    );
+    expect(result.status).not.toBe('failed');
+    expect(env.createClient).toHaveBeenCalledWith(CLAUDE, expect.anything());
+  });
+
+  it('leaves background work with Ollama as it was', async () => {
+    const env = setup([part(1), part(2), part(3)].join('\n'));
+    const result = await env.explainHunk(ask(), { priority: 'on-screen' });
+    expect(result.status).toBe('hunk');
+  });
+});
