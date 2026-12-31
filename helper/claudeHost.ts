@@ -529,7 +529,7 @@ export class ClaudeStream {
         if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
           if (!event.delta.text) return [];
           this.textSent = true;
-          return [{ type: 'text', text: event.delta.text }];
+          return [...this.unsentModel(), { type: 'text', text: event.delta.text }];
         }
         if (event?.type === 'message_delta' && event.delta?.stop_reason) {
           this.stopReason = event.delta.stop_reason;
@@ -568,6 +568,9 @@ export class ClaudeStream {
             ];
           }
           this.textSent = true;
+          // Name the model before the whole answer, so an answer the
+          // extension cuts off still names it (review on #87).
+          outcomes.push(...this.unsentModel());
           outcomes.push({ type: 'text', text });
         }
         outcomes.push({ type: 'end', reply });
@@ -576,6 +579,13 @@ export class ClaudeStream {
       default:
         return [];
     }
+  }
+
+  /** A `model` reply for the model known now, unless it was already sent. */
+  private unsentModel(): StreamOutcome[] {
+    if (!this.model || this.model === this.modelSent) return [];
+    this.modelSent = this.model;
+    return [{ type: 'model', model: this.model }];
   }
 
   /**

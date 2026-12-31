@@ -244,6 +244,23 @@ describe('ClaudeCodeClient (PR 12.2)', () => {
     expect(runtime.ports[0]!.disconnected).toBe(true);
   });
 
+  it('names the model when a whole answer sent at once is cut off before the end (review on #87)', async () => {
+    // The helper's order for an answer that was not streamed: model, the whole text, done.
+    const whole = 'word '.repeat(2000);
+    const runtime = fakeRuntime([
+      { type: 'model', model: 'claude-haiku-5-6' },
+      text(whole),
+      { ...DONE, model: 'claude-haiku-5-6' },
+    ]);
+    const { end } = await collect(
+      new ClaudeCodeClient({ runtime: () => runtime }).chatStream(MESSAGES, {
+        model: 'haiku',
+        maxResponseTokens: 100,
+      }),
+    );
+    expect(end).toMatchObject({ model: 'claude-haiku-5-6', doneReason: 'length' });
+  });
+
   it('fits text to a limit', () => {
     expect(fitToLimit('', 'one two', 10)).toBe('one two');
     expect(estimateTokens(fitToLimit('a ', 'word '.repeat(50), 5))).toBeLessThanOrEqual(4);
