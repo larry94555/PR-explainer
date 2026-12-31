@@ -14,6 +14,7 @@ import {
   RUN_SETTINGS,
   managedPolicyProblem,
   policyConflict,
+  readRegistryPolicy,
   accountProblem,
   parseAuth,
   managedSettingsDir,
@@ -31,6 +32,9 @@ import {
   type HostReply,
   type HostRequest,
   type ManagedSources,
+  type RegResult,
+  type RegistryPolicy,
+  type RunRegQuery,
 } from '../helper/claudeHost.ts';
 
 const fixtures = resolve(import.meta.dirname, 'fixtures', 'claude');
@@ -749,20 +753,128 @@ describe('managed policies', () => {
   });
 
   it('checks the Windows registry policies', () => {
-    const registry = (json: string | null) => () => [
-      { source: 'HKLM\\SOFTWARE\\Policies\\ClaudeCode', json },
+    const registry = (policy: RegistryPolicy) => () => [
+      { source: 'HKLM\\SOFTWARE\\Policies\\ClaudeCode', policy },
     ];
-    expect(managedPolicyProblem({ ...noManaged(), registry: registry(null) })).toBeNull();
-    expect(
-      managedPolicyProblem({ ...noManaged(), registry: registry('{"model":"opus"}') }),
-    ).toBeNull();
-    expect(
-      managedPolicyProblem({ ...noManaged(), registry: registry('{"hooks":{"Stop":[{}]}}') })
-        ?.message,
-    ).toContain('HKLM');
-    expect(managedPolicyProblem({ ...noManaged(), registry: registry('oops') })?.message).toMatch(
+    const check = (policy: RegistryPolicy) =>
+      managedPolicyProblem({ ...noManaged(), registry: registry(policy) });
+    expect(check({ state: 'absent' })).toBeNull();
+    expect(check({ state: 'value', json: '{"model":"opus"}' })).toBeNull();
+    expect(check({ state: 'value', json: '{"hooks":{"Stop":[{}]}}' })?.message).toContain('HKLM');
+    expect(check({ state: 'value', json: 'oops' })?.message).toMatch(/cannot be read/);
+    expect(check({ state: 'unreadable', why: 'reg query HKLM failed' })?.message).toMatch(
       /cannot be read/,
     );
+  });
+
+  describe('reading the registry', () => {
+    // What `reg query` prints, keyed by the key asked for; anything else fails as reg does.
+    function reg(listings: Record<string, string | RegResult>): RunRegQuery {
+      return (key) => {
+        const found = listings[key];
+        if (found === undefined) return { status: 1, stdout: '' };
+        return typeof found === 'string' ? { status: 0, stdout: found } : found;
+      };
+    }
+    const hklm =
+      '\r\nHKEY_LOCAL_MACHINE\\HARDWARE\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\r\nHKEY_LOCAL_MACHINE\\SYSTEM\r\n';
+    const software =
+      '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\r\n';
+    const policies = (withClaude: boolean) =>
+      `\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Google\r\n${withClaude ? 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\ClaudeCode\r\n' : ''}`;
+    const claude = (values: string) =>
+      `\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\ClaudeCode\r\n${values}\r\n`;
+
+    it('says absent only when a listing that worked does not name the key', () => {
+      expect(
+        readRegistryPolicy(
+          'HKLM',
+          reg({
+            HKLM: hklm,
+            'HKLM\\SOFTWARE': software,
+            'HKLM\\SOFTWARE\\Policies': policies(false),
+          }),
+        ),
+      ).toEqual({ state: 'absent' });
+      expect(
+        readRegistryPolicy(
+          'HKLM',
+          reg({ HKLM: hklm, 'HKLM\\SOFTWARE': '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\r\n' }),
+        ),
+      ).toEqual({ state: 'absent' });
+    });
+
+    it('says absent when the ClaudeCode key has no Settings value', () => {
+      const query = reg({
+        HKLM: hklm,
+        'HKLM\\SOFTWARE': software,
+        'HKLM\\SOFTWARE\\Policies': policies(true),
+        'HKLM\\SOFTWARE\\Policies\\ClaudeCode': claude('    Other    REG_SZ    x'),
+      });
+      expect(readRegistryPolicy('HKLM', query)).toEqual({ state: 'absent' });
+    });
+
+    it('reads the Settings value', () => {
+      const query = reg({
+        HKLM: hklm,
+        'HKLM\\SOFTWARE': software,
+        'HKLM\\SOFTWARE\\Policies': policies(true),
+        'HKLM\\SOFTWARE\\Policies\\ClaudeCode': claude(
+          '    Settings    REG_SZ    {"hooks":{"Stop":[{}]}}',
+        ),
+      });
+      expect(readRegistryPolicy('HKLM', query)).toEqual({
+        state: 'value',
+        json: '{"hooks":{"Stop":[{}]}}',
+      });
+    });
+
+    it.each([
+      ['access is denied', { status: 1, stdout: '' }],
+      ['the query timed out', { status: null, stdout: '' }],
+      ['reg could not start', { status: null, stdout: '', error: new Error('spawn reg ENOENT') }],
+    ])('says unreadable when %s, at any level', (_name, failure: RegResult) => {
+      const levels = [
+        'HKLM',
+        'HKLM\\SOFTWARE',
+        'HKLM\\SOFTWARE\\Policies',
+        'HKLM\\SOFTWARE\\Policies\\ClaudeCode',
+      ];
+      const ok: Record<string, string> = {
+        HKLM: hklm,
+        'HKLM\\SOFTWARE': software,
+        'HKLM\\SOFTWARE\\Policies': policies(true),
+        'HKLM\\SOFTWARE\\Policies\\ClaudeCode': claude('    Settings    REG_SZ    {}'),
+      };
+      for (const level of levels) {
+        const result = readRegistryPolicy('HKLM', reg({ ...ok, [level]: failure }));
+        expect(result, level).toMatchObject({ state: 'unreadable' });
+      }
+    });
+
+    it('says unreadable for a Settings value that is not a string', () => {
+      const query = reg({
+        HKLM: hklm,
+        'HKLM\\SOFTWARE': software,
+        'HKLM\\SOFTWARE\\Policies': policies(true),
+        'HKLM\\SOFTWARE\\Policies\\ClaudeCode': claude('    Settings    REG_BINARY    7B7D'),
+      });
+      expect(readRegistryPolicy('HKLM', query)).toMatchObject({ state: 'unreadable' });
+    });
+
+    it('reads HKCU the same way', () => {
+      const query = reg({
+        HKCU: '\r\nHKEY_CURRENT_USER\\SOFTWARE\r\n',
+        'HKCU\\SOFTWARE': '\r\nHKEY_CURRENT_USER\\Software\\Policies\r\n',
+        'HKCU\\SOFTWARE\\Policies': '\r\nHKEY_CURRENT_USER\\Software\\Policies\\ClaudeCode\r\n',
+        'HKCU\\SOFTWARE\\Policies\\ClaudeCode':
+          '\r\nHKEY_CURRENT_USER\\Software\\Policies\\ClaudeCode\r\n    Settings    REG_EXPAND_SZ    {"model":"opus"}\r\n',
+      });
+      expect(readRegistryPolicy('HKCU', query)).toEqual({
+        state: 'value',
+        json: '{"model":"opus"}',
+      });
+    });
   });
 
   it('looks where Claude Code keeps managed settings on each system', () => {

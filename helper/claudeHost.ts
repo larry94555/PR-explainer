@@ -749,17 +749,74 @@ export interface ManagedSources {
   /** MDM profiles (macOS); the helper cannot read them, so any that exists is refused. */
   profiles: string[];
   /** Registry policies (Windows): each value's source and JSON, or null when absent. */
-  registry: () => { source: string; json: string | null }[];
+  registry: () => { source: string; policy: RegistryPolicy }[];
 }
 
-function readRegistryPolicy(key: string): string | null {
-  const query = spawnSync('reg', ['query', key, '/v', 'Settings'], {
+/** What the registry holds for one policy: no policy, its JSON, or an answer the helper could not get. */
+export type RegistryPolicy =
+  { state: 'absent' } | { state: 'value'; json: string } | { state: 'unreadable'; why: string };
+
+/** One `reg query` run: its exit code (null when killed or not started) and output. */
+export interface RegResult {
+  status: number | null;
+  stdout: string;
+  error?: Error;
+}
+
+export type RunRegQuery = (key: string) => RegResult;
+
+const realRegQuery: RunRegQuery = (key) => {
+  const query = spawnSync('reg', ['query', key], {
     encoding: 'utf8',
     windowsHide: true,
     timeout: 5000,
   });
-  if (query.status !== 0) return null;
-  return /Settings\s+REG_(?:EXPAND_)?SZ\s+(.*)$/m.exec(query.stdout)?.[1]?.trim() ?? '';
+  return { status: query.status, stdout: query.stdout ?? '', error: query.error };
+};
+
+/**
+ * Reads the `Settings` value under a hive's SOFTWARE\Policies\ClaudeCode key.
+ * `reg query` fails the same way, with a message in Windows' own language,
+ * whether a key is missing or cannot be read, so the helper never treats a
+ * failure as "absent". It lists each parent key instead, which must succeed,
+ * and calls the policy absent only when a listing that succeeded does not
+ * name the next key, or the ClaudeCode key's listing has no Settings value.
+ * Any failed, killed or unstarted query is unreadable.
+ */
+export function readRegistryPolicy(
+  hive: string,
+  query: RunRegQuery = realRegQuery,
+): RegistryPolicy {
+  const path = ['SOFTWARE', 'Policies', 'ClaudeCode'];
+  let key = hive;
+  for (const name of path) {
+    const listing = query(key);
+    if (listing.error || listing.status !== 0) {
+      return { state: 'unreadable', why: `reg query ${key} failed` };
+    }
+    const child = `${key}\\${name}`.toLowerCase();
+    const subkeys = listing.stdout
+      .split(/\r?\n/)
+      .map((line) =>
+        line
+          .trim()
+          .replace(/^HKEY_LOCAL_MACHINE/i, 'HKLM')
+          .replace(/^HKEY_CURRENT_USER/i, 'HKCU'),
+      )
+      .map((line) => line.toLowerCase());
+    if (!subkeys.includes(child)) return { state: 'absent' };
+    key = `${key}\\${name}`;
+  }
+  const values = query(key);
+  if (values.error || values.status !== 0) {
+    return { state: 'unreadable', why: `reg query ${key} failed` };
+  }
+  const match = /^\s+Settings\s+(REG_\w+)\s*(.*)$/im.exec(values.stdout);
+  if (!match) return { state: 'absent' };
+  if (match[1] !== 'REG_SZ' && match[1] !== 'REG_EXPAND_SZ') {
+    return { state: 'unreadable', why: `Settings is a ${match[1]}` };
+  }
+  return { state: 'value', json: match[2]!.trim() };
 }
 
 /** This computer's managed policy sources. */
@@ -776,10 +833,10 @@ export function managedSources(platform: NodeJS.Platform = process.platform): Ma
         : [],
     registry: () =>
       platform === 'win32'
-        ? ['HKLM', 'HKCU'].map((hive) => {
-            const source = `${hive}\\SOFTWARE\\Policies\\ClaudeCode`;
-            return { source, json: readRegistryPolicy(source) };
-          })
+        ? ['HKLM', 'HKCU'].map((hive) => ({
+            source: `${hive}\\SOFTWARE\\Policies\\ClaudeCode`,
+            policy: readRegistryPolicy(hive),
+          }))
         : [],
   };
 }
@@ -824,11 +881,12 @@ export function managedPolicyProblem(
   for (const profile of sources.profiles) {
     if (existsSync(profile)) return refuse(profile, 'the helper cannot read');
   }
-  for (const { source, json } of sources.registry()) {
-    if (json === null) continue;
+  for (const { source, policy } of sources.registry()) {
+    if (policy.state === 'absent') continue;
+    if (policy.state === 'unreadable') return refuse(source, `cannot be read (${policy.why})`);
     let conflict: string | null;
     try {
-      conflict = policyConflict(JSON.parse(json));
+      conflict = policyConflict(JSON.parse(policy.json));
     } catch {
       conflict = 'cannot be read';
     }
