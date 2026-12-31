@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import manifest from '../public/manifest.json';
 import pkg from '../package.json';
+import { extensionIdFromKey } from '../helper/install.ts';
 
 const root = resolve(import.meta.dirname, '..');
 // Every github.com page, since GitHub moves to a PR without a reload and
@@ -116,6 +117,19 @@ describe('manifest.json', () => {
     for (const p of ['tabs', 'webRequest', 'cookies', 'history', 'scripting', 'debugger']) {
       expect(manifest.permissions).not.toContain(p);
     }
+  });
+
+  it('has a key, so the unpacked extension has the same ID on every laptop (PR 12.1)', () => {
+    // The Claude Code helper allows only this ID to start it.
+    expect(extensionIdFromKey(manifest.key)).toBe('kpjpnmckhfhoegcdicafkolfiapiadll');
+  });
+
+  it('turns a key into the ID Chrome gives it', () => {
+    // Chrome's own example: the ID is the first 128 bits of the key's SHA-256, as letters a to p.
+    const key = Buffer.from('test key').toString('base64');
+    const id = extensionIdFromKey(key);
+    expect(id).toMatch(/^[a-p]{32}$/);
+    expect(id).toBe(extensionIdFromKey(key));
   });
 
   it('shows the chat in the side panel from sidepanel.html (PR 11.8)', () => {
