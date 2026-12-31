@@ -25,6 +25,51 @@ describe('describeLlmError', () => {
     });
   });
 
+  it('says how to install the Claude Code helper (PR 12.2)', () => {
+    const { message, fix } = describeLlmError(err('helper-missing'));
+    expect(message).toBe('The Claude Code helper is not installed for this extension.');
+    expect(fix).toContain('`npm run helper:install`');
+    expect(fix).toContain('**Ollama**');
+  });
+
+  it('says to sign Claude Code in (PR 12.2)', () => {
+    expect(describeLlmError(err('claude-signed-out'))).toEqual({
+      message: 'Claude Code is not signed in.',
+      fix: 'Run `claude auth login` and sign in with your Claude account, then try again.',
+    });
+  });
+
+  it('says when the usage limit resets, or switch to Ollama (PR 12.2)', () => {
+    const resetsAt = new Date(Date.now() + 60 * 60 * 1000);
+    const limited = new LlmError('usage-limit', 'raw', { resetsAt: resetsAt.toISOString() });
+    const { message, fix } = describeLlmError(limited);
+    expect(message).toBe("You have reached your Claude plan's usage limit.");
+    const time = resetsAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    expect(fix).toContain(`It resets at ${time}`);
+    expect(fix).toContain('**Ollama**');
+    // Claude Code did not say when: no promise of a time (review on #87).
+    const unknown = describeLlmError(err('usage-limit')).fix;
+    expect(unknown).toMatch(/^Claude Code did not say when it resets; check your usage/);
+    expect(unknown).not.toMatch(/hours/);
+    expect(unknown).toContain('**Ollama**');
+  });
+
+  it("passes on the helper's reason Claude cannot be used, with a fix for each (PR 12.2)", () => {
+    const unavailable = (reason: string) =>
+      describeLlmError(new LlmError('claude-unavailable', `helper says ${reason}`, { reason }));
+    expect(unavailable('not-installed')).toEqual({
+      message: 'helper says not-installed',
+      fix: 'Install Claude Code, run `claude auth login`, then try again.',
+    });
+    expect(unavailable('console-account').fix).toContain('Pro or Max');
+    expect(unavailable('managed-policy').fix).toContain('no organization manages Claude Code');
+    expect(unavailable('not-anthropic').fix).toContain('`claude auth login`');
+    expect(describeLlmError(err('claude-error', 'It crashed.'))).toEqual({
+      message: 'Claude Code failed: It crashed.',
+      fix: 'Try again, or set **Model server** back to **Ollama** in the settings.',
+    });
+  });
+
   it('leaves the URL out when it is not known', () => {
     expect(describeLlmError(err('connection')).message).toBe('Ollama is not running.');
   });

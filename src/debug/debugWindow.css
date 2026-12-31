@@ -10,6 +10,7 @@
   --focus: #0969da;
   --github: #8250df;
   --ollama: #1a7f37;
+  --claude: #bc4c00;
   --running: #9a6700;
   --failed: #cf222e;
   --bar-page: #8250df;
@@ -29,6 +30,7 @@
     --focus: #4493f8;
     --github: #ab7df8;
     --ollama: #3fb950;
+    --claude: #f0883e;
     --running: #d29922;
     --failed: #f85149;
     --bar-page: #ab7df8;
@@ -282,6 +284,10 @@ input:focus-visible {
 
 .target[data-target='ollama'] {
   color: var(--ollama);
+}
+
+.target[data-target='claude'] {
+  color: var(--claude);
 }
 
 .duration {

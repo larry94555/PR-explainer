@@ -127,11 +127,17 @@ export interface CacheKeyParts {
    * so answers saved before it existed (thinking stripped) still hit.
    */
   letModelThink?: boolean;
+  /**
+   * The Model server (PR 12.2). Only added to the key for Claude, so an
+   * Ollama model named `haiku` never shares answers with Claude Haiku
+   * (review on #87), and answers saved with Ollama or Chrome built-in still hit.
+   */
+  server?: string;
 }
 
 /** A short, fixed-length key for one explanation (hex SHA-256). */
 export async function explainCacheKey(parts: CacheKeyParts): Promise<string> {
-  const { pr, model, temperature, maxResponseTokens, messages, letModelThink } = parts;
+  const { pr, model, temperature, maxResponseTokens, messages, letModelThink, server } = parts;
   const prompt = messages.map(({ role, content }) => [role, content]);
   const data = new TextEncoder().encode(
     JSON.stringify([
@@ -141,6 +147,7 @@ export async function explainCacheKey(parts: CacheKeyParts): Promise<string> {
       maxResponseTokens,
       prompt,
       ...(letModelThink ? ['think'] : []),
+      ...(server === 'claude' ? [['server', server]] : []),
     ]),
   );
   const digest = await crypto.subtle.digest('SHA-256', data);

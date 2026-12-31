@@ -194,6 +194,52 @@ describe('round trip log (PR 9.2)', () => {
     expect(log.list()[1]!.reply).toBe('a');
   });
 
+  it('tracks a round trip that is not a fetch, such as one to the Claude Code helper (PR 12.2)', () => {
+    const time = clock();
+    const updates: { status: string; reply?: string }[] = [];
+    const log = createRoundTripLog('chat', time.now, {
+      onUpdate: (trip) =>
+        updates.push({ status: trip.status, ...(trip.reply && { reply: trip.reply }) }),
+    });
+    const trip = log.track({
+      target: 'claude',
+      method: 'native',
+      endpoint: 'com.pr_explainer.claude_code',
+      model: 'Claude Sonnet',
+      messages: [{ role: 'user', content: 'Why?' }],
+      bytesSent: 42,
+    });
+    time.advance(300);
+    trip.received('Because ');
+    time.advance(100);
+    trip.received('it is.');
+    trip.end('done', { timings: { totalMs: 400 } });
+    trip.end('failed', { error: 'too late' });
+    expect(log.list()).toEqual([
+      expect.objectContaining({
+        target: 'claude',
+        method: 'native',
+        endpoint: 'com.pr_explainer.claude_code',
+        purpose: 'chat answer',
+        cause: 'chat',
+        model: 'Claude Sonnet',
+        status: 'done',
+        durationMs: 400,
+        bytesSent: 42,
+        bytesReceived: 14,
+        reply: 'Because it is.',
+        timings: { totalMs: 400 },
+        messages: [{ role: 'user', content: 'Why?' }],
+      }),
+    ]);
+    // Told as it starts, while the reply grows, and once as it ends.
+    expect(updates).toEqual([
+      { status: 'running' },
+      { status: 'running', reply: 'Because ' },
+      { status: 'done', reply: 'Because it is.' },
+    ]);
+  });
+
   it('records a refused request', () => {
     const log = createRoundTripLog('click');
     log.refuse('https://example.com/api/chat', { method: 'POST' }, new Error('Refused'));

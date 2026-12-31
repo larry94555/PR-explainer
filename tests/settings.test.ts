@@ -27,6 +27,7 @@ import {
   skipPatternsOf,
 } from '../src/skipFiles';
 import { ChromeAiClient, CHROME_BUILT_IN_MODEL } from '../src/llm/chromeAiClient';
+import { ClaudeCodeClient } from '../src/llm/claudeCodeClient';
 import { createLlmClient } from '../src/llm/createClient';
 import { OllamaClient } from '../src/llm/ollamaClient';
 import { STREAM_SETTING_KEY, trackStreamSetting } from '../src/streamSetting';
@@ -145,6 +146,33 @@ describe('settings', () => {
       expect(
         createLlmClient({ llmUrl: 'http://localhost:11434', modelServer: 'chrome' }),
       ).toBeInstanceOf(ChromeAiClient);
+      // Claude through the user's own Claude Code (PR 12.2).
+      expect(
+        createLlmClient({ llmUrl: 'http://localhost:11434', modelServer: 'claude' }),
+      ).toBeInstanceOf(ClaudeCodeClient);
+    });
+
+    it('accepts Claude as a model server (PR 12.2)', async () => {
+      const storage = fakeStorage();
+      expect((await saveSettings({ modelServer: 'claude' }, storage)).modelServer).toBe('claude');
+      expect((await getSettings(storage)).modelServer).toBe('claude');
+    });
+
+    it('sends Claude its own models, and gives way when Model names an Ollama one (PR 12.2)', () => {
+      const claude = { ...DEFAULT_SETTINGS, modelServer: 'claude' as const, contextTokens: 8192 };
+      expect(serverSettings({ ...claude, model: 'sonnet', chatModel: 'opus' })).toEqual({
+        ...claude,
+        model: 'sonnet',
+        chatModel: 'opus',
+        contextTokens: 0,
+      });
+      const fromOllama = serverSettings({
+        ...claude,
+        model: 'qwen2.5-coder:7b',
+        chatModel: 'qwen2.5-coder:14b',
+      });
+      expect(fromOllama).toMatchObject({ model: 'haiku', chatModel: '', contextTokens: 0 });
+      expect(chatSettings(fromOllama).model).toBe('haiku');
     });
   });
 

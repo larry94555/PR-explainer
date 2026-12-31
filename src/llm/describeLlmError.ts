@@ -121,6 +121,73 @@ export function describeLlmError(error: unknown, context: ErrorContext = {}): Er
         message: `Chrome's built-in model failed: ${error.message}`,
         fix: 'Try again, or set **Model server** back to **Ollama** in the settings.',
       };
+    // Claude through the user's own Claude Code (PR 12.2).
+    case 'helper-missing':
+      return {
+        message: 'The Claude Code helper is not installed for this extension.',
+        fix:
+          'In the PR Explainer folder, run `npm run helper:install`, then try again. ' +
+          'Or set **Model server** back to **Ollama** in the settings.',
+      };
+    case 'claude-signed-out':
+      return {
+        message: 'Claude Code is not signed in.',
+        fix: 'Run `claude auth login` and sign in with your Claude account, then try again.',
+      };
+    case 'usage-limit':
+      return {
+        message: "You have reached your Claude plan's usage limit.",
+        fix:
+          `${resetText(error.details.resetsAt)} ` +
+          'Until then, set **Model server** back to **Ollama** in the settings.',
+      };
+    case 'claude-unavailable':
+      return {
+        message: error.message,
+        fix: unavailableFix(error.details.reason),
+      };
+    case 'claude-error':
+      return {
+        message: `Claude Code failed: ${error.message}`,
+        fix: 'Try again, or set **Model server** back to **Ollama** in the settings.',
+      };
+  }
+}
+
+/** When a usage limit resets, in the user's own time, if Claude Code said. */
+function resetText(resetsAt: string | undefined): string {
+  const at = resetsAt ? new Date(resetsAt) : undefined;
+  // No promise of when: limits reset on different schedules (review on #87).
+  if (!at || Number.isNaN(at.getTime())) {
+    return 'Claude Code did not say when it resets; check your usage at claude.ai under Settings, Usage.';
+  }
+  const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const sameDay = at.toDateString() === new Date().toDateString();
+  const day = sameDay ? '' : ` on ${at.toLocaleDateString(undefined, { weekday: 'long' })}`;
+  return `It resets at ${time}${day}.`;
+}
+
+/** What to do when the helper will not use Claude Code here (helper/claudeHost.ts kinds). */
+function unavailableFix(reason: string | undefined): string {
+  switch (reason) {
+    case 'not-installed':
+      return 'Install Claude Code, run `claude auth login`, then try again.';
+    case 'console-account':
+      return (
+        'Run `claude auth logout`, then `claude auth login`, and sign in with your Claude ' +
+        'Pro or Max account rather than a Console account.'
+      );
+    case 'managed-policy':
+      return (
+        'Claude through PR Explainer works only with a personal Pro or Max plan, on a ' +
+        'computer where no organization manages Claude Code. Set **Model server** back to ' +
+        '**Ollama** in the settings.'
+      );
+    default:
+      return (
+        'Sign Claude Code in with your own Claude Pro or Max account (`claude auth login`), ' +
+        'or set **Model server** back to **Ollama** in the settings.'
+      );
   }
 }
 

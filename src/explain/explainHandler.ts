@@ -423,6 +423,7 @@ export function createExplainHandler(deps: ExplainDeps) {
             maxResponseTokens: settings.maxResponseTokens,
             messages,
             letModelThink: settings.letModelThink,
+            server: settings.modelServer,
           })
         : null;
     tasks.add('fit-prompt', 'Build the prompt', fitStart);

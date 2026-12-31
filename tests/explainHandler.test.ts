@@ -498,6 +498,38 @@ describe('explain handler', () => {
       });
     });
 
+    it('keeps Claude and Ollama answers apart, even for a model of the same name (review on #87)', async () => {
+      const store = new Map<string, unknown>();
+      const { client } = setup(streamOf(DONE));
+      let settings: Settings = { ...SETTINGS, model: 'haiku' };
+      const handler = createExplainHandler({
+        getSettings: async () => settings,
+        createClient: () => client,
+        platform: 'other',
+        cache: {
+          get: async (key) => (store.get(key) as never) ?? null,
+          set: async (key, value) => void store.set(key, value),
+          list: async () => [],
+          lastUsed: async (key) => (store.has(key) ? 0 : null),
+          remove: async (key) => void store.delete(key),
+          clear: async () => store.clear(),
+        },
+      });
+      const ask = async () => {
+        const result = await handler({ context: SAMPLE_CONTEXT, pr: 'o/r#1' });
+        return result.status === 'done' && result.cached !== undefined;
+      };
+      // An Ollama model named haiku, then Claude Haiku: a miss, not Ollama's answer.
+      expect(await ask()).toBe(false);
+      settings = { ...settings, modelServer: 'claude' };
+      expect(await ask()).toBe(false);
+      // Each server still finds its own answer.
+      expect(await ask()).toBe(true);
+      settings = { ...settings, modelServer: 'ollama' };
+      expect(await ask()).toBe(true);
+      expect(client.chatStream).toHaveBeenCalledTimes(2);
+    });
+
     it('sends a Context size the user set as it is, without asking what is loaded', async () => {
       const { handler, client } = setup(streamOf(DONE), { ...SETTINGS, contextTokens: 8192 });
       await handler({ context: SAMPLE_CONTEXT });

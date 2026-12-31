@@ -14,14 +14,16 @@
 // this module. The content script never imports it.
 
 import { CHROME_BUILT_IN_MODEL } from './llm/chromeAiClient';
+import { isClaudeModel } from './llm/claudeCodeClient';
 import { isSameModel } from './llm/types';
 
 export interface Settings {
   /**
-   * Model server (PR 11.13): `ollama` (the default) or `chrome`, Chrome's
-   * built-in model (src/llm/chromeAiClient.ts). With `chrome`, the service
-   * worker reads the settings through serverSettings, so Model, Chat model
-   * and Context size, which are Ollama's, do not apply.
+   * Model server (PR 11.13): `ollama` (the default), `chrome`, Chrome's
+   * built-in model (src/llm/chromeAiClient.ts), or from PR 12.2 `claude`,
+   * the user's own Claude Code (src/llm/claudeCodeClient.ts), which the
+   * settings page cannot pick until PR 12.3. With `chrome` or `claude`, the
+   * service worker reads the settings through serverSettings.
    */
   modelServer: ModelServer;
   /** Base URL of the LLM server, for example the Ollama default. */
@@ -155,7 +157,7 @@ export const BATTERY_MODES = ['pause', 'keep'] as const;
 export type BatteryMode = (typeof BATTERY_MODES)[number];
 
 /** The choices of Model server (PR 11.13). */
-export const MODEL_SERVERS = ['ollama', 'chrome'] as const;
+export const MODEL_SERVERS = ['ollama', 'chrome', 'claude'] as const;
 export type ModelServer = (typeof MODEL_SERVERS)[number];
 
 /** The choices of Chat opens in (PR 11.8). */
@@ -248,8 +250,29 @@ export function chatSettings(settings: Settings): Settings {
  * name the built-in model.
  */
 export function serverSettings(settings: Settings): Settings {
+  if (settings.modelServer === 'claude') return claudeSettings(settings);
   if (settings.modelServer !== 'chrome') return settings;
   return { ...settings, model: CHROME_BUILT_IN_MODEL, chatModel: '', contextTokens: 0 };
+}
+
+/** The Claude model explanations use when Model names an Ollama model (PR 12.2): the fastest. */
+export const DEFAULT_CLAUDE_MODEL = 'haiku';
+
+/**
+ * With Model server on Claude (PR 12.2), Model and Chat model are Claude
+ * Code's aliases (opus, sonnet or haiku). One that still names an Ollama
+ * model gives way: Model to Haiku, Chat model to the same as explanations.
+ * The context window is the Claude model's own (Context size on automatic
+ * reads it from the client's table).
+ */
+function claudeSettings(settings: Settings): Settings {
+  const { model, chatModel } = settings;
+  return {
+    ...settings,
+    model: isClaudeModel(model) ? model : DEFAULT_CLAUDE_MODEL,
+    chatModel: isClaudeModel(chatModel) ? chatModel : '',
+    contextTokens: 0,
+  };
 }
 
 /**
@@ -311,7 +334,7 @@ function checkField(field: SettingsField, value: unknown): string | null {
     case 'modelServer':
       return (MODEL_SERVERS as readonly unknown[]).includes(value)
         ? null
-        : 'Model server must be Ollama or Chrome built-in.';
+        : 'Model server must be Ollama, Chrome built-in or Claude.';
     case 'llmUrl':
       return checkLlmUrl(value);
     case 'model':

@@ -7,6 +7,8 @@ declare const chrome: {
       getURL(path: string): string;
       // Whether the offscreen document is open (PR 11.13).
       getContexts: import('./llm/offscreenAi').ContextsRuntime['getContexts'];
+      // Talks to the Claude Code helper (PR 12.2).
+      connectNative: import('./llm/claudeCodeClient').NativeRuntime['connectNative'];
     };
   // Runs Chrome's built-in model for the service worker (PR 11.13).
   offscreen: import('./llm/offscreenAi').OffscreenLike;

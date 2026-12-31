@@ -176,6 +176,7 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
               maxResponseTokens: settings.maxResponseTokens,
               messages,
               letModelThink: settings.letModelThink,
+              server: settings.modelServer,
             });
           } catch {
             // Too long for one click too: its own job will say so.

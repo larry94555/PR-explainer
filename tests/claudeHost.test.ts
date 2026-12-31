@@ -266,6 +266,8 @@ describe('reading stream-json', () => {
     const stream = new ClaudeStream();
     const outcomes = lines('success.jsonl').flatMap((l) => stream.line(l));
     expect(outcomes).toEqual([
+      // The model answering this request, before its text (review on #87).
+      { type: 'model', model: 'claude-haiku-5-5' },
       { type: 'text', text: 'Hello' },
       { type: 'text', text: ', Larry!' },
       {
@@ -281,6 +283,29 @@ describe('reading stream-json', () => {
         },
       },
     ]);
+  });
+
+  it('sends the model once per change, and none when Claude Code does not say (review on #87)', () => {
+    const stream = new ClaudeStream();
+    const start = (model: string) =>
+      JSON.stringify({
+        type: 'stream_event',
+        event: { type: 'message_start', message: { model } },
+      });
+    expect(stream.line(start('claude-haiku-5-5'))).toEqual([
+      { type: 'model', model: 'claude-haiku-5-5' },
+    ]);
+    expect(stream.line(start('claude-haiku-5-5'))).toEqual([]);
+    expect(stream.line(start('claude-haiku-5-6'))).toEqual([
+      { type: 'model', model: 'claude-haiku-5-6' },
+    ]);
+    // A whole answer sent at once (no stream events): the model it knows from
+    // the init or assistant line comes just before the text (review on #87).
+    const noStart = new ClaudeStream();
+    const whole = lines('no-stream.jsonl').flatMap((l) => noStart.line(l));
+    const at = whole.findIndex((o) => o.type === 'text');
+    expect(whole[at - 1]).toEqual({ type: 'model', model: expect.stringMatching(/^claude-/) });
+    expect(whole.filter((o) => o.type === 'model')).toHaveLength(1);
   });
 
   it('ignores lines that are not JSON', () => {
@@ -365,21 +390,22 @@ describe('reading stream-json', () => {
 describe('running Claude Code', () => {
   it('streams the answer, then the model, time and tokens', async () => {
     const { replies } = await runFake('success.jsonl');
-    expect(replies.slice(0, 2)).toEqual([
+    expect(replies.slice(0, 3)).toEqual([
+      { type: 'model', model: 'claude-haiku-5-5' },
       { type: 'text', text: 'Hello' },
       { type: 'text', text: ', Larry!' },
     ]);
-    expect(replies[2]).toMatchObject({
+    expect(replies[3]).toMatchObject({
       type: 'done',
       model: 'claude-haiku-5-5',
       truncated: false,
       inputTokens: 3012,
       outputTokens: 5,
     });
-    const done = replies[2] as Extract<HostReply, { type: 'done' }>;
+    const done = replies[3] as Extract<HostReply, { type: 'done' }>;
     expect(done.firstTextMs).toBeGreaterThanOrEqual(0);
     expect(done.totalMs).toBeGreaterThanOrEqual(done.firstTextMs!);
-    expect(replies).toHaveLength(3);
+    expect(replies).toHaveLength(4);
   });
 
   it('passes the prompt on stdin and the system prompt in a file, never as arguments', async () => {
@@ -531,7 +557,9 @@ describe('running Claude Code', () => {
 
   it('sends the final answer once when nothing was streamed', async () => {
     const { replies } = await runFake('no-stream.jsonl');
-    expect(replies.filter((r) => r.type === 'text')).toEqual([
+    // The model first, so an answer cut off at the whole text still names it (review on #87).
+    expect(replies.slice(0, 2)).toEqual([
+      { type: 'model', model: 'claude-haiku-5-5' },
       { type: 'text', text: 'The whole answer at once.' },
     ]);
     expect(replies.at(-1)).toMatchObject({ type: 'done', model: 'claude-haiku-5-5' });
@@ -597,12 +625,18 @@ describe('the program Chrome starts', () => {
       FAKE_CLAUDE_LOG: logFile,
     });
     input.write(frame(chat()));
-    await vi.waitFor(() => expect(replies).toEqual([{ type: 'text', text: 'Still writing' }]));
+    await vi.waitFor(() =>
+      expect(replies).toEqual([
+        // Known from the init line, sent before the first text (review on #87).
+        { type: 'model', model: expect.stringMatching(/^claude-/) },
+        { type: 'text', text: 'Still writing' },
+      ]),
+    );
     const { pid } = JSON.parse(readFileSync(logFile, 'utf8')) as { pid: number };
     input.end();
     expect(await exit).toBe(0);
     expect(() => process.kill(pid, 0)).toThrow(); // Gone.
-    expect(replies).toHaveLength(1); // Nothing sent after Stop.
+    expect(replies).toHaveLength(2); // Nothing sent after Stop.
   });
 
   it('answers a bad request and keeps serving', async () => {
