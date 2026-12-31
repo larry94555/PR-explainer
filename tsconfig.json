@@ -18,6 +18,7 @@
   },
   "include": [
     "src",
+    "helper",
     "tests",
     "demo",
     "scripts",

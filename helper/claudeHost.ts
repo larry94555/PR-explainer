@@ -1,0 +1,796 @@
+// PR 12.1: the native messaging helper that runs the user's own Claude Code.
+//
+// A Chrome extension cannot start programs, and it must not hold a Claude
+// subscription's credentials. Chrome's native messaging lets it talk to this
+// small program instead, which Chrome starts for each `connectNative` port.
+// The helper runs `claude -p`, which the user has signed in to through
+// Anthropic's own flow (`claude auth login`), so no token, key or password
+// passes through the extension or this program.
+//
+// Chrome talks to the helper over stdin and stdout: each message is JSON with
+// its length in front, as a 4-byte unsigned integer in the machine's byte order.
+//
+// Requests (extension to helper):
+//   { type: "chat", model: "opus" | "sonnet" | "haiku", system, messages }
+//   { type: "status" }
+// Replies (helper to extension):
+//   { type: "text", text }                    a piece of the answer, as written
+//   { type: "done", model, truncated, ... }   the end of an answer
+//   { type: "error", kind, message, resetsAt? }
+//   { type: "status", installed, signedIn, account, ... }
+//
+// Run by Node straight from this .ts file (type stripping), so it uses only
+// syntax Node can strip and only Node's own modules.
+
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+/** The name the helper is registered under with Chrome. */
+export const HOST_NAME = 'com.pr_explainer.claude_code';
+
+/**
+ * The largest request the helper reads. Chrome allows up to 64 MiB, but an
+ * explanation or a chat is far smaller, and a bad length should not make the
+ * helper wait for, or hold, that much.
+ */
+export const MAX_REQUEST_BYTES = 1024 * 1024;
+
+/** Chrome refuses a message from a native host over 1 MB. */
+export const MAX_REPLY_BYTES = 1024 * 1024;
+
+/** Claude Code's model aliases; each follows the newest version Claude Code offers. */
+export const CLAUDE_MODELS = ['opus', 'sonnet', 'haiku'] as const;
+export type ClaudeModel = (typeof CLAUDE_MODELS)[number];
+
+export interface ChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export type HostRequest =
+  { type: 'chat'; model: ClaudeModel; system: string; messages: ChatTurn[] } | { type: 'status' };
+
+export type ClaudeErrorKind =
+  | 'not-installed'
+  | 'signed-out'
+  | 'console-account'
+  | 'usage-limit'
+  | 'model-not-found'
+  | 'bad-request'
+  | 'other';
+
+export interface ErrorReply {
+  type: 'error';
+  kind: ClaudeErrorKind;
+  message: string;
+  /** When a usage limit resets, as an ISO time, if Claude Code said. */
+  resetsAt?: string;
+}
+
+export interface DoneReply {
+  type: 'done';
+  /** The model Claude Code reports, such as "claude-haiku-5-5". */
+  model: string;
+  /** True when the answer stopped at the model's length limit. */
+  truncated: boolean;
+  /** From starting Claude Code to the first piece of text, in ms. */
+  firstTextMs: number | null;
+  /** From starting Claude Code to the end, in ms. */
+  totalMs: number;
+  /** Claude Code's own time for the request, and the part spent waiting on the API, in ms. */
+  durationMs: number | null;
+  apiDurationMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
+export type AccountKind = 'subscription' | 'console' | 'other';
+
+export interface StatusReply {
+  type: 'status';
+  installed: boolean;
+  /** Claude Code's version, such as "2.1.358". */
+  version: string | null;
+  signedIn: boolean;
+  /** Claude Code's `authMethod`, such as "claude.ai" or "api_key". */
+  authMethod: string | null;
+  account: AccountKind | null;
+  /** The plan, such as "pro" or "max", when Claude Code says. */
+  subscriptionType: string | null;
+}
+
+export type HostReply = { type: 'text'; text: string } | DoneReply | ErrorReply | StatusReply;
+
+// ---------------------------------------------------------------------------
+// Message framing
+
+/** One message as Chrome expects it: a 4-byte length, then UTF-8 JSON. */
+export function encodeMessage(message: unknown): Buffer {
+  const body = Buffer.from(JSON.stringify(message), 'utf8');
+  if (body.length > MAX_REPLY_BYTES) {
+    throw new Error(`Reply of ${body.length} bytes is over Chrome's 1 MB limit`);
+  }
+  const header = Buffer.alloc(4);
+  // Chrome uses native byte order; every platform Chrome runs on is little-endian.
+  header.writeUInt32LE(body.length, 0);
+  return Buffer.concat([header, body]);
+}
+
+export class FrameTooLargeError extends Error {
+  readonly size: number;
+  constructor(size: number) {
+    super(`Request of ${size} bytes is over the helper's ${MAX_REQUEST_BYTES}-byte limit`);
+    this.size = size;
+  }
+}
+
+/**
+ * Collects stdin chunks into whole messages. A message can arrive split
+ * across reads, and one read can hold several.
+ */
+export class MessageReader {
+  private buffered: Buffer = Buffer.alloc(0);
+  private readonly limit: number;
+
+  constructor(limit = MAX_REQUEST_BYTES) {
+    this.limit = limit;
+  }
+
+  /** Adds a chunk and returns every message it completes. Throws on an oversized or bad message. */
+  push(chunk: Buffer): unknown[] {
+    this.buffered = this.buffered.length ? Buffer.concat([this.buffered, chunk]) : chunk;
+    const messages: unknown[] = [];
+    while (this.buffered.length >= 4) {
+      const size = this.buffered.readUInt32LE(0);
+      if (size > this.limit) throw new FrameTooLargeError(size);
+      if (this.buffered.length < 4 + size) break;
+      const body = this.buffered.subarray(4, 4 + size).toString('utf8');
+      this.buffered = this.buffered.subarray(4 + size);
+      messages.push(JSON.parse(body));
+    }
+    return messages;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Requests
+
+function isTurn(value: unknown): value is ChatTurn {
+  const turn = value as ChatTurn;
+  return (
+    typeof turn === 'object' &&
+    turn !== null &&
+    (turn.role === 'user' || turn.role === 'assistant') &&
+    typeof turn.content === 'string'
+  );
+}
+
+/** Checks a request from the extension; returns an error message when it is not one. */
+export function parseRequest(value: unknown): HostRequest | string {
+  const request = value as Record<string, unknown> | null;
+  if (typeof request !== 'object' || request === null) return 'Request is not an object';
+  if (request.type === 'status') return { type: 'status' };
+  if (request.type !== 'chat') return `Unknown request type ${JSON.stringify(request.type)}`;
+  const { model, system, messages } = request;
+  if (!CLAUDE_MODELS.includes(model as ClaudeModel)) {
+    return `Unknown model ${JSON.stringify(model)}; expected opus, sonnet or haiku`;
+  }
+  if (typeof system !== 'string') return 'system must be a string';
+  if (!Array.isArray(messages) || messages.length === 0 || !messages.every(isTurn)) {
+    return 'messages must be a list of user and assistant messages';
+  }
+  if (messages[messages.length - 1]!.role !== 'user') return 'The last message must be the user’s';
+  return { type: 'chat', model: model as ClaudeModel, system, messages };
+}
+
+/**
+ * The text sent to Claude Code on stdin. `claude -p` takes one prompt, so a
+ * chat's earlier turns are written out above the newest question.
+ */
+export function buildPrompt(messages: ChatTurn[]): string {
+  if (messages.length === 1) return messages[0]!.content;
+  const turns = messages.map((m) => `<${m.role}>\n${m.content}\n</${m.role}>`).join('\n\n');
+  return (
+    'Here is our conversation so far, oldest first. Reply to the last user message, ' +
+    'as the assistant, without repeating the tags.\n\n' +
+    turns
+  );
+}
+
+/**
+ * Claude Code's arguments for one answer. The prompt is not among them: it
+ * goes in on stdin, so it never shows in the process list or meets Windows'
+ * command-line limit, and the system prompt is read from a file for the same
+ * reason. No `--bare`, because bare mode signs in only with an API key.
+ */
+export function buildClaudeArgs(model: ClaudeModel, systemPromptFile: string): string[] {
+  return [
+    '-p',
+    '--model',
+    model,
+    '--system-prompt-file',
+    systemPromptFile,
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    // No tools: Claude cannot read files or run commands.
+    '--tools',
+    '',
+    // No MCP servers from the user's or any project's configuration.
+    '--strict-mcp-config',
+    '--permission-mode',
+    'dontAsk',
+    '--max-turns',
+    '1',
+    '--no-session-persistence',
+  ];
+}
+
+/**
+ * Claude Code's environment: the helper's own, without the variables that
+ * would make it bill an API key instead of the subscription the user signed
+ * in with.
+ */
+export function claudeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  delete out.ANTHROPIC_API_KEY;
+  delete out.ANTHROPIC_AUTH_TOKEN;
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Finding Claude Code
+
+export interface ClaudeCommand {
+  command: string;
+  /** Put before Claude Code's own arguments, as for a fake Claude Code run by Node in tests. */
+  prefixArgs: string[];
+  /** On Windows, an npm-installed `claude.cmd` has to be run through cmd.exe. */
+  viaCmd: boolean;
+}
+
+/**
+ * Where Claude Code is. Chrome starts the helper with a short PATH on macOS
+ * (from the Dock, not a terminal), so the usual install folders are searched
+ * too. `PR_EXPLAINER_CLAUDE` names it outright, for tests and unusual installs.
+ */
+export function findClaude(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync,
+): ClaudeCommand | null {
+  const override = env.PR_EXPLAINER_CLAUDE;
+  if (override) {
+    // A .js or .mjs file is a fake Claude Code run by this Node.
+    if (/\.m?js$/.test(override)) {
+      return { command: process.execPath, prefixArgs: [override], viaCmd: false };
+    }
+    return { command: override, prefixArgs: [], viaCmd: /\.cmd$/i.test(override) };
+  }
+  const home = env.HOME ?? env.USERPROFILE ?? '';
+  const pathDirs = (env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : delimiter);
+  const join2 = (dir: string, name: string) =>
+    platform === 'win32' ? `${dir.replace(/[\\/]+$/, '')}\\${name}` : `${dir}/${name}`;
+  if (platform === 'win32') {
+    const extra = [
+      home && join2(home, '.local\\bin'),
+      env.APPDATA && join2(env.APPDATA, 'npm'),
+    ].filter(Boolean) as string[];
+    const dirs = [...pathDirs, ...extra].filter(Boolean);
+    for (const name of ['claude.exe', 'claude.cmd']) {
+      for (const dir of dirs) {
+        const path = join2(dir, name);
+        if (exists(path)) return { command: path, prefixArgs: [], viaCmd: name.endsWith('.cmd') };
+      }
+    }
+    return null;
+  }
+  const extra = [
+    home && `${home}/.local/bin`,
+    home && `${home}/.claude/local`,
+    home && `${home}/.npm-global/bin`,
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+  ].filter(Boolean) as string[];
+  for (const dir of [...pathDirs, ...extra].filter(Boolean)) {
+    const path = join2(dir, 'claude');
+    if (exists(path)) return { command: path, prefixArgs: [], viaCmd: false };
+  }
+  return null;
+}
+
+/** Quotes arguments for cmd.exe; ours hold no quotes, and "" keeps an empty one. */
+export function cmdLine(command: string, args: string[]): string {
+  return `"${[command, ...args].map((a) => `"${a.replace(/"/g, '')}"`).join(' ')}"`;
+}
+
+function spawnClaude(
+  claude: ClaudeCommand,
+  args: string[],
+  options: { cwd?: string; env: NodeJS.ProcessEnv },
+): ChildProcess {
+  const all = [...claude.prefixArgs, ...args];
+  if (claude.viaCmd) {
+    return spawn('cmd.exe', ['/d', '/s', '/c', cmdLine(claude.command, all)], {
+      ...options,
+      windowsVerbatimArguments: true,
+      windowsHide: true,
+    });
+  }
+  return spawn(claude.command, all, { ...options, windowsHide: true });
+}
+
+/** Ends Claude Code and, on Windows, whatever it started (cmd.exe runs node). */
+export function killTree(child: ChildProcess): void {
+  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true });
+  } else {
+    child.kill('SIGTERM');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Reading Claude Code's stream-json output
+
+/** Turns a reset time from Claude Code (seconds or ms since 1970) into an ISO time. */
+function resetTime(value: unknown): string | undefined {
+  const n = typeof value === 'string' ? Number(value) : value;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return undefined;
+  return new Date(n < 1e12 ? n * 1000 : n).toISOString();
+}
+
+/**
+ * The error kind for a failed answer, from the error Claude Code put on the
+ * assistant message (such as "authentication_failed") or, failing that, the
+ * words of its result.
+ */
+export function classifyError(
+  assistantError: string | null,
+  text: string,
+  resetsAt?: string,
+): ErrorReply {
+  const message = text.trim() || assistantError || 'Claude Code stopped without an answer';
+  const oldReset = /usage limit reached\|(\d+)/i.exec(text);
+  if (
+    assistantError === 'rate_limit' ||
+    /usage limit|hit your limit|limit reached|out of extra usage/i.test(text)
+  ) {
+    const reset = resetsAt ?? resetTime(oldReset?.[1]);
+    return {
+      type: 'error',
+      kind: 'usage-limit',
+      message: oldReset ? 'Claude usage limit reached' : message,
+      ...(reset ? { resetsAt: reset } : {}),
+    };
+  }
+  if (
+    assistantError === 'authentication_failed' ||
+    /not (logged|signed) in|please run \/login|invalid api key|authentication/i.test(text)
+  ) {
+    return { type: 'error', kind: 'signed-out', message };
+  }
+  if (assistantError === 'model_not_found' || /model.*(not found|not available)/i.test(text)) {
+    return { type: 'error', kind: 'model-not-found', message };
+  }
+  return { type: 'error', kind: 'other', message };
+}
+
+interface StreamLine {
+  type?: string;
+  subtype?: string;
+  model?: string;
+  apiKeySource?: string;
+  event?: {
+    type?: string;
+    message?: { model?: string };
+    delta?: { type?: string; text?: string; stop_reason?: string | null };
+  };
+  message?: { model?: string; stop_reason?: string | null };
+  error?: string;
+  rate_limit_info?: { status?: string; resetsAt?: number };
+  is_error?: boolean;
+  result?: string;
+  errors?: string[];
+  stop_reason?: string | null;
+  duration_ms?: number;
+  duration_api_ms?: number;
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
+  };
+}
+
+export type StreamOutcome =
+  | { type: 'text'; text: string }
+  | { type: 'end'; reply: Omit<DoneReply, 'firstTextMs' | 'totalMs'> | ErrorReply }
+  | { type: 'console-account' };
+
+/**
+ * Reads Claude Code's output one JSON line at a time. Text comes from
+ * `stream_event` text deltas; the end, and any error, from the `result` line.
+ */
+export class ClaudeStream {
+  private model = '';
+  private stopReason: string | null = null;
+  private assistantError: string | null = null;
+  private resetsAt: string | undefined;
+
+  line(raw: string): StreamOutcome[] {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    let line: StreamLine;
+    try {
+      line = JSON.parse(trimmed) as StreamLine;
+    } catch {
+      return []; // Not ours to read, such as a warning printed by a wrapper.
+    }
+    switch (line.type) {
+      case 'system':
+        if (line.subtype === 'init') {
+          if (line.model) this.model = line.model;
+          // "none" when signed in with a subscription; a Console sign-in uses a key.
+          if (line.apiKeySource && line.apiKeySource !== 'none')
+            return [{ type: 'console-account' }];
+        }
+        return [];
+      case 'stream_event': {
+        const event = line.event;
+        if (event?.type === 'message_start' && event.message?.model) {
+          this.model = event.message.model;
+        }
+        if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
+          return event.delta.text ? [{ type: 'text', text: event.delta.text }] : [];
+        }
+        if (event?.type === 'message_delta' && event.delta?.stop_reason) {
+          this.stopReason = event.delta.stop_reason;
+        }
+        return [];
+      }
+      case 'assistant':
+        if (line.message?.model && line.message.model !== '<synthetic>') {
+          this.model = line.message.model;
+        }
+        if (line.message?.stop_reason) this.stopReason = line.message.stop_reason;
+        if (line.error) this.assistantError = line.error;
+        return [];
+      case 'rate_limit_event':
+        if (line.rate_limit_info?.status === 'rejected') {
+          this.resetsAt = resetTime(line.rate_limit_info.resetsAt);
+          this.assistantError ??= 'rate_limit';
+        }
+        return [];
+      case 'result':
+        return [{ type: 'end', reply: this.result(line) }];
+      default:
+        return [];
+    }
+  }
+
+  private result(line: StreamLine): Omit<DoneReply, 'firstTextMs' | 'totalMs'> | ErrorReply {
+    const stopReason = line.stop_reason ?? this.stopReason;
+    const failed =
+      line.is_error === true || (line.subtype !== undefined && line.subtype !== 'success');
+    if (failed && this.assistantError !== 'max_output_tokens') {
+      const text = line.result ?? line.errors?.join('\n') ?? '';
+      return classifyError(this.assistantError, text, this.resetsAt);
+    }
+    const usage = line.usage;
+    const input = usage
+      ? (usage.input_tokens ?? 0) +
+        (usage.cache_read_input_tokens ?? 0) +
+        (usage.cache_creation_input_tokens ?? 0)
+      : null;
+    return {
+      type: 'done',
+      model: this.model,
+      truncated: stopReason === 'max_tokens' || this.assistantError === 'max_output_tokens',
+      durationMs: line.duration_ms ?? null,
+      apiDurationMs: line.duration_api_ms ?? null,
+      inputTokens: input,
+      outputTokens: usage?.output_tokens ?? null,
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Running one answer
+
+export interface RunOptions {
+  env?: NodeJS.ProcessEnv;
+  claude?: ClaudeCommand | null;
+  /** Where the per-answer folders go; the system temp folder by default. */
+  tempRoot?: string;
+  now?: () => number;
+}
+
+export interface RunningChat {
+  /** Ends Claude Code, as when the extension presses Stop. */
+  stop(): void;
+  /** Settles once Claude Code has exited and its folder is removed. */
+  finished: Promise<void>;
+}
+
+/**
+ * Runs `claude -p` for one chat request, sending each piece of text to
+ * `send` as it is written, then one `done` or `error`.
+ */
+export function runChat(
+  request: Extract<HostRequest, { type: 'chat' }>,
+  send: (reply: HostReply) => void,
+  options: RunOptions = {},
+): RunningChat {
+  const env = options.env ?? process.env;
+  const now = options.now ?? Date.now;
+  const claude = options.claude === undefined ? findClaude(env) : options.claude;
+  if (!claude) {
+    send(notInstalled());
+    return { stop() {}, finished: Promise.resolve() };
+  }
+
+  // A folder of its own: the system prompt file, and an empty working folder
+  // beside it, so no project's CLAUDE.md, hooks or MCP servers load.
+  const folder = mkdtempSync(join(options.tempRoot ?? tmpdir(), 'pr-explainer-claude-'));
+  const cwd = join(folder, 'work');
+  mkdirSync(cwd);
+  const systemFile = join(folder, 'system-prompt.txt');
+  writeFileSync(systemFile, request.system, 'utf8');
+
+  const started = now();
+  let firstTextMs: number | null = null;
+  let ended = false;
+  const end = (reply: HostReply) => {
+    if (ended) return;
+    ended = true;
+    send(reply);
+  };
+
+  const child = spawnClaude(claude, buildClaudeArgs(request.model, systemFile), {
+    cwd,
+    env: claudeEnv(env),
+  });
+  const stream = new ClaudeStream();
+  let stderr = '';
+  let pending = '';
+  const onLine = (line: string) => {
+    for (const outcome of stream.line(line)) {
+      if (ended) return;
+      if (outcome.type === 'text') {
+        firstTextMs ??= now() - started;
+        send(outcome);
+      } else if (outcome.type === 'console-account') {
+        end({
+          type: 'error',
+          kind: 'console-account',
+          message:
+            'Claude Code is signed in with a Console account, which is billed per use, not your Claude plan. Run claude auth login and pick your Claude subscription.',
+        });
+        killTree(child);
+      } else {
+        const reply = outcome.reply;
+        end(reply.type === 'done' ? { ...reply, firstTextMs, totalMs: now() - started } : reply);
+      }
+    }
+  };
+  child.stdout?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => {
+    pending += chunk;
+    const lines = pending.split('\n');
+    pending = lines.pop() ?? '';
+    for (const line of lines) onLine(line);
+  });
+  child.stderr?.setEncoding('utf8');
+  child.stderr?.on('data', (chunk: string) => {
+    if (stderr.length < 4000) stderr += chunk;
+  });
+  // A closed stdin is fine: Claude Code may exit before reading it all.
+  child.stdin?.on('error', () => {});
+  child.stdin?.end(buildPrompt(request.messages), 'utf8');
+
+  const finished = new Promise<void>((resolve) => {
+    let done = false;
+    const finish = (code: number | null, error?: NodeJS.ErrnoException) => {
+      if (done) return;
+      done = true;
+      if (pending) onLine(pending);
+      if (error?.code === 'ENOENT') end(notInstalled());
+      else if (!ended) {
+        // Exited without a result line: report what it printed.
+        const text = stderr.trim() || `Claude Code exited with code ${code}`;
+        end(classifyError(null, text));
+      }
+      rmSync(folder, { recursive: true, force: true });
+      resolve();
+    };
+    child.on('error', (error) => finish(null, error));
+    child.on('close', (code) => finish(code));
+  });
+
+  return {
+    stop() {
+      ended = true; // Nothing more is sent once the extension has stopped listening.
+      killTree(child);
+    },
+    finished,
+  };
+}
+
+function notInstalled(): ErrorReply {
+  return {
+    type: 'error',
+    kind: 'not-installed',
+    message:
+      'Claude Code is not installed, or the helper cannot find it. Install it from https://code.claude.com, then run claude auth login.',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Status
+
+/** Claude Code's `authMethod` as the kind of account it is. */
+export function accountKind(authMethod: string | null): AccountKind | null {
+  if (!authMethod || authMethod === 'none') return null;
+  if (authMethod === 'claude.ai' || authMethod === 'oauth_token') return 'subscription';
+  if (authMethod === 'api_key' || authMethod === 'api_key_helper') return 'console';
+  return 'other';
+}
+
+interface CommandResult {
+  status: number | null;
+  stdout: string;
+  error?: NodeJS.ErrnoException;
+}
+
+function runQuick(claude: ClaudeCommand, args: string[], env: NodeJS.ProcessEnv): CommandResult {
+  const all = [...claude.prefixArgs, ...args];
+  const result = claude.viaCmd
+    ? spawnSync('cmd.exe', ['/d', '/s', '/c', cmdLine(claude.command, all)], {
+        env,
+        encoding: 'utf8',
+        timeout: 15_000,
+        windowsVerbatimArguments: true,
+        windowsHide: true,
+      })
+    : spawnSync(claude.command, all, {
+        env,
+        encoding: 'utf8',
+        timeout: 15_000,
+        windowsHide: true,
+      });
+  return {
+    status: result.status,
+    stdout: result.stdout ?? '',
+    error: result.error as NodeJS.ErrnoException | undefined,
+  };
+}
+
+/**
+ * Whether Claude Code is installed and signed in, from `claude --version`
+ * and `claude auth status` (JSON, exit code 1 when signed out).
+ */
+export function readStatus(options: RunOptions = {}): StatusReply {
+  const env = claudeEnv(options.env ?? process.env);
+  const claude =
+    options.claude === undefined ? findClaude(options.env ?? process.env) : options.claude;
+  const none: StatusReply = {
+    type: 'status',
+    installed: false,
+    version: null,
+    signedIn: false,
+    authMethod: null,
+    account: null,
+    subscriptionType: null,
+  };
+  if (!claude) return none;
+  const version = runQuick(claude, ['--version'], env);
+  if (version.error || version.status !== 0) return none;
+  const status: StatusReply = {
+    ...none,
+    installed: true,
+    version: /\d+\.\d+\.\d+/.exec(version.stdout)?.[0] ?? (version.stdout.trim() || null),
+  };
+  const auth = runQuick(claude, ['auth', 'status'], env);
+  try {
+    const json = JSON.parse(auth.stdout) as {
+      loggedIn?: boolean;
+      authMethod?: string;
+      subscriptionType?: string;
+    };
+    const authMethod = json.authMethod ?? null;
+    return {
+      ...status,
+      signedIn: json.loggedIn === true && authMethod !== 'none',
+      authMethod,
+      account: json.loggedIn ? accountKind(authMethod) : null,
+      subscriptionType: json.subscriptionType ?? null,
+    };
+  } catch {
+    // An older Claude Code without JSON output: go by the exit code.
+    return { ...status, signedIn: auth.status === 0 };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The program Chrome starts
+
+export interface HostIo {
+  input: NodeJS.ReadableStream;
+  write: (bytes: Buffer) => void;
+  exit: (code: number) => void;
+  options?: RunOptions;
+}
+
+/**
+ * Serves one Chrome connection: reads requests from `input` until it ends
+ * (the extension disconnected, as on Stop), then ends any running Claude Code
+ * and exits.
+ */
+export function serve(io: HostIo): void {
+  const reader = new MessageReader();
+  let running: RunningChat | null = null;
+  let closing = false;
+  const send = (reply: HostReply) => {
+    if (!closing) io.write(encodeMessage(reply));
+  };
+  const close = (code: number) => {
+    if (closing) return;
+    closing = true;
+    running?.stop();
+    const wait = running?.finished ?? Promise.resolve();
+    void wait.then(() => io.exit(code));
+  };
+
+  io.input.on('data', (chunk: Buffer) => {
+    let requests: unknown[];
+    try {
+      requests = reader.push(chunk);
+    } catch (error) {
+      send({ type: 'error', kind: 'bad-request', message: (error as Error).message });
+      close(1);
+      return;
+    }
+    for (const raw of requests) {
+      const request = parseRequest(raw);
+      if (typeof request === 'string') {
+        send({ type: 'error', kind: 'bad-request', message: request });
+      } else if (request.type === 'status') {
+        send(readStatus(io.options));
+      } else if (running) {
+        send({
+          type: 'error',
+          kind: 'bad-request',
+          message: 'One answer at a time per connection',
+        });
+      } else {
+        const chat = runChat(request, send, io.options);
+        running = chat;
+        void chat.finished.then(() => {
+          if (running === chat) running = null;
+        });
+      }
+    }
+  });
+  io.input.on('end', () => close(0));
+  io.input.on('error', () => close(1));
+}
+
+function main(): void {
+  serve({
+    input: process.stdin,
+    write: (bytes) => process.stdout.write(bytes),
+    exit: (code) => process.exit(code),
+  });
+  // Chrome may end the helper with a signal instead of closing stdin.
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.on(signal, () => process.stdin.emit('end'));
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

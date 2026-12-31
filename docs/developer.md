@@ -24,6 +24,9 @@ Everything you need to work on PR Explainer: requirements, commands, the project
 | `npm run package` | Build and zip the extension into `release/pr-explainer-<version>.zip` |
 | `npm run bench -- [model ...]` | Time explanations on the local Ollama and add the results to `docs/latency.md` (`--ahead`: time clicks after Explain ahead instead; `--parallel 1,2,4`: send requests that many at once; `--by-hunk`: one line at a time against a hunk per request; `--whole-pr`: prefetch a whole saved PR and report how many clicks are instant) |
 | `npm run bench:history -- [model ...]` | Run the benchmark with the code after each latency PR (8.2 to now), time fresh answers and clicks after Explain ahead, measure the floor, and add the latency report to `docs/latency.md` |
+| `npm run helper:install` | Register the Claude Code helper (`helper/claudeHost.ts`) with Chrome for this user, allowing only this extension's ID (PR 12.1) |
+| `npm run helper:uninstall` | Remove what `helper:install` wrote |
+| `node scripts/helperSmoke.ts <opus\|sonnet\|haiku> "prompt"` | Talk to the registered helper the way Chrome does and print the streamed answer, the model and the times (`status` instead of a model: whether Claude Code is installed and signed in) |
 | `npm run demo:popup` | Open a demo page for the explanation popup, with fake data |
 | `npm run demo:chat` | Open a demo page for the chat panel, with fake messages |
 | `npm run demo:debug` | Open a demo page for the debug window, playing a recorded flow with a click that runs live |
@@ -59,10 +62,11 @@ src/
   net/              the two guarded fetches (GitHub and local LLM)
   popup/            explanation popup, Markdown renderer, latency breakdown
   *.ts              diff reading, selection, navigation, theme, badge, settings, toggle
+helper/             the native messaging helper that runs Claude Code, and its installer (Node, not built into dist/)
 tests/              one test file per module, plus fixtures/ with saved GitHub pages
 demo/               popup and chat demo pages (npm run demo:*)
 bench/              benchmark samples
-scripts/            bench, bench:history, latency report, package, zip
+scripts/            bench, bench:history, latency report, package, zip, helper smoke test
 docs/               features, roadmap, latency report, release guide, these pages
 ```
 
