@@ -8,10 +8,12 @@ import {
   ClaudeCodeClient,
   claudeModelLabel,
   disconnectError,
+  fitToLimit,
   helperError,
   type NativePortLike,
   type NativeRuntime,
 } from '../src/llm/claudeCodeClient';
+import { estimateTokens } from '../src/explain/tokenBudget';
 import { LlmError, type ChatMessage } from '../src/llm/types';
 import { createRoundTripLog } from '../src/net/roundTrips';
 
@@ -185,17 +187,67 @@ describe('ClaudeCodeClient (PR 12.2)', () => {
     expect(runtime.ports[0]!.disconnected).toBe(true);
   });
 
-  it('names the model Claude Code last reported when an answer is cut off before its end', async () => {
-    const runtime = fakeRuntime([
-      text('word '.repeat(200)),
-      { ...DONE, model: 'claude-sonnet-5-6' },
-    ]);
+  it('names the model this request reported when it cuts an answer off (review on #87)', async () => {
+    const start = (model: string): HostReply => ({ type: 'model', model });
+    const runtime = fakeRuntime([start('claude-sonnet-5-6'), text('word '.repeat(200)), DONE]);
     const client = new ClaudeCodeClient({ runtime: () => runtime });
-    await collect(client.chatStream(MESSAGES, { model: 'sonnet' }));
+    // The first request since the worker started: no earlier answer to go by.
     const { end } = await collect(
       client.chatStream(MESSAGES, { model: 'sonnet', maxResponseTokens: 10 }),
     );
     expect(end).toMatchObject({ model: 'claude-sonnet-5-6', doneReason: 'length' });
+  });
+
+  it('names a new version when the alias moves to one, not the one before (review on #87)', async () => {
+    const start = (model: string): HostReply => ({ type: 'model', model });
+    const old = fakeRuntime([start('claude-haiku-5-5'), text('One.'), DONE]);
+    await collect(
+      new ClaudeCodeClient({ runtime: () => old }).chatStream(MESSAGES, { model: 'haiku' }),
+    );
+    const moved = fakeRuntime([start('claude-haiku-5-6'), text('word '.repeat(200))]);
+    const { end } = await collect(
+      new ClaudeCodeClient({ runtime: () => moved }).chatStream(MESSAGES, {
+        model: 'haiku',
+        maxResponseTokens: 10,
+      }),
+    );
+    expect(end).toMatchObject({ model: 'claude-haiku-5-6', doneReason: 'length' });
+  });
+
+  it("keeps the alias, rather than borrow another answer's model, when the helper has not said", async () => {
+    const earlier = fakeRuntime([text('One.'), { ...DONE, model: 'claude-haiku-5-5' }]);
+    await collect(
+      new ClaudeCodeClient({ runtime: () => earlier }).chatStream(MESSAGES, { model: 'haiku' }),
+    );
+    const runtime = fakeRuntime([text('word '.repeat(200)), DONE]);
+    const { end } = await collect(
+      new ClaudeCodeClient({ runtime: () => runtime }).chatStream(MESSAGES, {
+        model: 'haiku',
+        maxResponseTokens: 10,
+      }),
+    );
+    expect(end).toMatchObject({ model: 'haiku', doneReason: 'length' });
+  });
+
+  it('cuts a whole answer sent at once to about Max response length (review on #87)', async () => {
+    const whole = 'word '.repeat(2000); // about 2,000 tokens in one piece
+    const runtime = fakeRuntime([text(whole), DONE]);
+    const client = new ClaudeCodeClient({ runtime: () => runtime });
+    const { pieces, end } = await collect(
+      client.chatStream(MESSAGES, { model: 'haiku', maxResponseTokens: 100 }),
+    );
+    expect(pieces).toHaveLength(1);
+    expect(estimateTokens(pieces[0]!)).toBeLessThanOrEqual(100);
+    expect(estimateTokens(pieces[0]!)).toBeGreaterThanOrEqual(99);
+    expect(whole.startsWith(pieces[0]!)).toBe(true);
+    expect(end).toMatchObject({ doneReason: 'length' });
+    expect(runtime.ports[0]!.disconnected).toBe(true);
+  });
+
+  it('fits text to a limit', () => {
+    expect(fitToLimit('', 'one two', 10)).toBe('one two');
+    expect(estimateTokens(fitToLimit('a ', 'word '.repeat(50), 5))).toBeLessThanOrEqual(4);
+    expect(fitToLimit('word '.repeat(10), 'more', 10)).toBe('');
   });
 
   it('closes the port on Stop, which ends Claude Code', async () => {

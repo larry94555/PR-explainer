@@ -157,7 +157,10 @@ export function describeLlmError(error: unknown, context: ErrorContext = {}): Er
 /** When a usage limit resets, in the user's own time, if Claude Code said. */
 function resetText(resetsAt: string | undefined): string {
   const at = resetsAt ? new Date(resetsAt) : undefined;
-  if (!at || Number.isNaN(at.getTime())) return 'It resets after a few hours.';
+  // No promise of when: limits reset on different schedules (review on #87).
+  if (!at || Number.isNaN(at.getTime())) {
+    return 'Claude Code did not say when it resets; check your usage at claude.ai under Settings, Usage.';
+  }
   const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   const sameDay = at.toDateString() === new Date().toDateString();
   const day = sameDay ? '' : ` on ${at.toLocaleDateString(undefined, { weekday: 'long' })}`;

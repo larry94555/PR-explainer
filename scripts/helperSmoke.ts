@@ -117,6 +117,8 @@ export function runSmoke(
       }
       for (const raw of replies) {
         const reply = raw as HostReply;
+        // The model answering, sent before the text (review on #87); the done line names it too.
+        if (reply.type === 'model') continue;
         if (reply.type === 'text') {
           firstText ??= Date.now() - started;
           out.text(reply.text);

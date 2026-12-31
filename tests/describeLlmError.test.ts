@@ -47,8 +47,11 @@ describe('describeLlmError', () => {
     const time = resetsAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
     expect(fix).toContain(`It resets at ${time}`);
     expect(fix).toContain('**Ollama**');
-    // Claude Code did not say when.
-    expect(describeLlmError(err('usage-limit')).fix).toMatch(/^It resets after a few hours\. /);
+    // Claude Code did not say when: no promise of a time (review on #87).
+    const unknown = describeLlmError(err('usage-limit')).fix;
+    expect(unknown).toMatch(/^Claude Code did not say when it resets; check your usage/);
+    expect(unknown).not.toMatch(/hours/);
+    expect(unknown).toContain('**Ollama**');
   });
 
   it("passes on the helper's reason Claude cannot be used, with a fix for each (PR 12.2)", () => {

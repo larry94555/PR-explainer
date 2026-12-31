@@ -95,6 +95,16 @@ describe('explainCacheKey', () => {
     expect(await explainCacheKey({ ...parts, letModelThink: true })).not.toBe(key);
   });
 
+  it('keeps Claude apart from a model of the same name elsewhere, and other keys as before (review on #87)', async () => {
+    const haiku = { ...parts, model: 'haiku' };
+    const key = await explainCacheKey(haiku);
+    expect(await explainCacheKey({ ...haiku, server: 'ollama' })).toBe(key);
+    expect(await explainCacheKey({ ...haiku, server: 'chrome' })).toBe(key);
+    const claude = await explainCacheKey({ ...haiku, server: 'claude' });
+    expect(claude).not.toBe(key);
+    expect(await explainCacheKey({ ...haiku, server: 'claude' })).toBe(claude);
+  });
+
   it('does not mix up parts that run together', async () => {
     expect(await explainCacheKey({ ...parts, pr: 'a', model: 'bc' })).not.toBe(
       await explainCacheKey({ ...parts, pr: 'ab', model: 'c' }),

@@ -11,8 +11,14 @@
 // Claude Code takes no temperature or reply limit, so neither is sent. Max
 // response length is still kept, as for Chrome's built-in model: the read
 // stops at about that many tokens (estimated as the prompt budget is,
-// src/explain/tokenBudget.ts), the port is closed, which ends Claude Code,
+// src/explain/tokenBudget.ts), even inside one piece, as when the helper
+// sends a whole answer at once; the port is closed, which ends Claude Code,
 // and the answer is reported as cut off (`doneReason: "length"`).
+//
+// Each answer names the model that wrote it, as the helper reports it for
+// that request (such as "claude-haiku-5-5"). An answer cut off before the
+// helper said keeps the alias (such as "haiku") rather than borrow another
+// request's model.
 //
 // The Ollama-only calls (loaded models, loading one) return nothing and do
 // nothing: Claude Code has no model to load.
@@ -61,13 +67,6 @@ export const CLAUDE_CONTEXT_TOKENS: Record<ClaudeModel, number> = {
   sonnet: 200_000,
   haiku: 200_000,
 };
-
-/**
- * The full name Claude Code last reported for each alias, such as
- * "claude-haiku-5-5", so an answer cut off before Claude Code's last reply
- * still names the model the others do.
- */
-const reportedModels = new Map<ClaudeModel, string>();
 
 export function isClaudeModel(name: string): name is ClaudeModel {
   return (CLAUDE_MODELS as readonly string[]).includes(name);
@@ -130,6 +129,23 @@ export function helperError(reply: ErrorReply): LlmError {
     return new LlmError('claude-unavailable', reply.message, { ...details, reason: reply.kind });
   }
   return new LlmError('claude-error', reply.message, details);
+}
+
+/**
+ * The longest start of `text` that keeps `written + text` within `limit`
+ * estimated tokens. The estimate only grows as text is added, so a binary
+ * search finds it.
+ */
+export function fitToLimit(written: string, text: string, limit: number): string {
+  if (estimateTokens(written + text) <= limit) return text;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (estimateTokens(written + text.slice(0, mid)) <= limit) low = mid;
+    else high = mid - 1;
+  }
+  return text.slice(0, low);
 }
 
 function aborted(signal: AbortSignal): LlmError {
@@ -288,24 +304,35 @@ export class ClaudeCodeClient implements LlmClient {
     const request: HostRequest = { type: 'chat', model, system, messages: turns };
     const trip = this.track(request, messages);
     let written = '';
+    // The model answering this request, once the helper says (review on #87).
+    let answering: string | undefined;
     try {
       for await (const reply of exchange(this.runtime(), request, signal)) {
-        if (reply.type === 'text') {
+        if (reply.type === 'model') {
+          if (reply.model) answering = reply.model;
+        } else if (reply.type === 'text') {
           if (!reply.text) continue;
-          written += reply.text;
-          trip?.received(reply.text);
-          yield reply.text;
-          if (maxResponseTokens && estimateTokens(written) >= maxResponseTokens) {
+          const piece = maxResponseTokens
+            ? fitToLimit(written, reply.text, maxResponseTokens)
+            : reply.text;
+          if (piece) {
+            written += piece;
+            trip?.received(piece);
+            yield piece;
+          }
+          if (
+            piece !== reply.text ||
+            (maxResponseTokens && estimateTokens(written) >= maxResponseTokens)
+          ) {
             trip?.end('done');
-            return { model: reportedModels.get(model) ?? model, doneReason: 'length' };
+            return { model: answering ?? model, doneReason: 'length' };
           }
         } else if (reply.type === 'done') {
           const timings = timingsOf(reply);
           trip?.end('done', { timings });
-          // The model Claude Code used, such as "claude-haiku-5-5".
-          if (reply.model) reportedModels.set(model, reply.model);
           return {
-            model: reply.model || model,
+            // The model Claude Code used, such as "claude-haiku-5-5".
+            model: reply.model || answering || model,
             doneReason: reply.truncated ? 'length' : 'stop',
             timings,
           };

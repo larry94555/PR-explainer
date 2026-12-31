@@ -266,6 +266,8 @@ describe('reading stream-json', () => {
     const stream = new ClaudeStream();
     const outcomes = lines('success.jsonl').flatMap((l) => stream.line(l));
     expect(outcomes).toEqual([
+      // The model answering this request, before its text (review on #87).
+      { type: 'model', model: 'claude-haiku-5-5' },
       { type: 'text', text: 'Hello' },
       { type: 'text', text: ', Larry!' },
       {
@@ -281,6 +283,28 @@ describe('reading stream-json', () => {
         },
       },
     ]);
+  });
+
+  it('sends the model once per change, and none when Claude Code does not say (review on #87)', () => {
+    const stream = new ClaudeStream();
+    const start = (model: string) =>
+      JSON.stringify({
+        type: 'stream_event',
+        event: { type: 'message_start', message: { model } },
+      });
+    expect(stream.line(start('claude-haiku-5-5'))).toEqual([
+      { type: 'model', model: 'claude-haiku-5-5' },
+    ]);
+    expect(stream.line(start('claude-haiku-5-5'))).toEqual([]);
+    expect(stream.line(start('claude-haiku-5-6'))).toEqual([
+      { type: 'model', model: 'claude-haiku-5-6' },
+    ]);
+    const noStart = new ClaudeStream();
+    expect(
+      lines('no-stream.jsonl')
+        .flatMap((l) => noStart.line(l))
+        .some((o) => o.type === 'model'),
+    ).toBe(false);
   });
 
   it('ignores lines that are not JSON', () => {
@@ -365,21 +389,22 @@ describe('reading stream-json', () => {
 describe('running Claude Code', () => {
   it('streams the answer, then the model, time and tokens', async () => {
     const { replies } = await runFake('success.jsonl');
-    expect(replies.slice(0, 2)).toEqual([
+    expect(replies.slice(0, 3)).toEqual([
+      { type: 'model', model: 'claude-haiku-5-5' },
       { type: 'text', text: 'Hello' },
       { type: 'text', text: ', Larry!' },
     ]);
-    expect(replies[2]).toMatchObject({
+    expect(replies[3]).toMatchObject({
       type: 'done',
       model: 'claude-haiku-5-5',
       truncated: false,
       inputTokens: 3012,
       outputTokens: 5,
     });
-    const done = replies[2] as Extract<HostReply, { type: 'done' }>;
+    const done = replies[3] as Extract<HostReply, { type: 'done' }>;
     expect(done.firstTextMs).toBeGreaterThanOrEqual(0);
     expect(done.totalMs).toBeGreaterThanOrEqual(done.firstTextMs!);
-    expect(replies).toHaveLength(3);
+    expect(replies).toHaveLength(4);
   });
 
   it('passes the prompt on stdin and the system prompt in a file, never as arguments', async () => {

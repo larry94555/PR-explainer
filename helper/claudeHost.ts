@@ -14,6 +14,8 @@
 //   { type: "chat", model: "opus" | "sonnet" | "haiku", system, messages }
 //   { type: "status" }
 // Replies (helper to extension):
+//   { type: "model", model }                  the model answering this request, as
+//                                             soon as Claude Code says (review on #87)
 //   { type: "text", text }                    a piece of the answer, as written
 //   { type: "done", model, truncated, ... }   the end of an answer
 //   { type: "error", kind, message, resetsAt? }
@@ -116,7 +118,18 @@ export interface StatusReply {
   problem: ClaudeErrorKind | null;
 }
 
-export type HostReply = { type: 'text'; text: string } | DoneReply | ErrorReply | StatusReply;
+/**
+ * The model answering this request, such as "claude-haiku-5-5", from
+ * Claude Code's `message_start`, sent before the answer's text so an answer
+ * the extension cuts off early still names its own model.
+ */
+export interface ModelReply {
+  type: 'model';
+  model: string;
+}
+
+export type HostReply =
+  ModelReply | { type: 'text'; text: string } | DoneReply | ErrorReply | StatusReply;
 
 // ---------------------------------------------------------------------------
 // Message framing
@@ -462,6 +475,7 @@ interface StreamLine {
 }
 
 export type StreamOutcome =
+  | ModelReply
   | { type: 'text'; text: string }
   | { type: 'end'; reply: Omit<DoneReply, 'firstTextMs' | 'totalMs'> | ErrorReply }
   /** Claude Code is not using the subscription through Anthropic: stop it. */
@@ -477,6 +491,8 @@ const CONSOLE_MESSAGE =
  */
 export class ClaudeStream {
   private model = '';
+  /** The model last sent as a `model` reply. */
+  private modelSent = '';
   private stopReason: string | null = null;
   private assistantError: string | null = null;
   private assistantText = '';
@@ -504,6 +520,11 @@ export class ClaudeStream {
         const event = line.event;
         if (event?.type === 'message_start' && event.message?.model) {
           this.model = event.message.model;
+          if (this.model !== this.modelSent) {
+            this.modelSent = this.model;
+            return [{ type: 'model', model: this.model }];
+          }
+          return [];
         }
         if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
           if (!event.delta.text) return [];
@@ -1004,7 +1025,9 @@ export function runChat(
     const onLine = (line: string) => {
       for (const outcome of stream.line(line)) {
         if (ended) return;
-        if (outcome.type === 'text') {
+        if (outcome.type === 'model') {
+          send(outcome);
+        } else if (outcome.type === 'text') {
           firstTextMs ??= now() - started;
           send(outcome);
         } else if (outcome.type === 'refused') {
