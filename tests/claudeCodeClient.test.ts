@@ -433,3 +433,38 @@ describe('ClaudeCodeClient (PR 12.2)', () => {
     expect(helperError({ type: 'error', kind: 'other', message: 'x' }).kind).toBe('claude-error');
   });
 });
+
+describe('ClaudeCodeClient status (PR 12.3)', () => {
+  const STATUS: HostReply = {
+    type: 'status',
+    installed: true,
+    version: '2.1.358',
+    signedIn: true,
+    authMethod: 'claude.ai',
+    apiProvider: 'firstParty',
+    account: 'subscription',
+    subscriptionType: 'pro',
+    problem: null,
+  };
+
+  it('asks the helper for its status, sends no prompt, and closes the port', async () => {
+    const runtime = fakeRuntime([STATUS]);
+    const client = new ClaudeCodeClient({ runtime: () => runtime });
+    await expect(client.status()).resolves.toEqual(STATUS);
+    expect(runtime.names).toEqual([CLAUDE_HOST_NAME]);
+    expect(runtime.ports[0]!.sent).toEqual([{ type: 'status' }]);
+    expect(runtime.ports[0]!.disconnected).toBe(true);
+  });
+
+  it('says the helper is missing when Chrome cannot find it', async () => {
+    const runtime = fakeRuntime([], { closeWith: 'Specified native messaging host not found.' });
+    const client = new ClaudeCodeClient({ runtime: () => runtime });
+    await expect(client.status()).rejects.toMatchObject({ kind: 'helper-missing' });
+  });
+
+  it('passes on an error the helper sends instead', async () => {
+    const runtime = fakeRuntime([{ type: 'error', kind: 'bad-request', message: 'Bad' }]);
+    const client = new ClaudeCodeClient({ runtime: () => runtime });
+    await expect(client.status()).rejects.toMatchObject({ kind: 'claude-error', message: 'Bad' });
+  });
+});

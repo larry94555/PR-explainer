@@ -21,6 +21,12 @@
 // test table's Liked column (PR 11.12) shows how often each model's answers
 // got 👍 (src/ratings.ts), overall and by kind, and Export ratings saves the
 // ratings as a file that `npm run bench -- --ratings <file>` reads.
+// Model server's third choice, Claude (your subscription) (PR 12.3), first
+// shows a notice in the page that code will be sent to Anthropic, and is
+// only saved once the user presses Use Claude; then the page shows Claude
+// Code's state from the helper, and Model and Chat model pick Claude Opus,
+// Sonnet or Haiku, kept apart from the Ollama models. The Ollama-only parts
+// of the page are hidden while Claude is picked, and Ollama is not asked.
 //
 // All page logic lives here and takes its dependencies as parameters, so the
 // tests can run it against options.html in jsdom with fakes. main.ts wires in
@@ -33,6 +39,12 @@
 // call the LLM.
 
 import { availabilityText, type BuiltInAvailability } from '../llm/chromeAiClient';
+import {
+  claudeModelLabel,
+  isClaudeModel,
+  type ClaudeModel,
+  type StatusReply,
+} from '../llm/claudeCodeClient';
 import { describeLlmError, type ErrorContext, type Platform } from '../llm/describeLlmError';
 import { gpuStatus } from '../llm/gpuStatus';
 import { MIN_NUM_CTX } from '../llm/numCtx';
@@ -106,6 +118,19 @@ export interface OptionsPageDeps {
    * after a button press. Left out: this Chrome has none.
    */
   builtIn?: BuiltInModelPage;
+  /** Claude through the user's own Claude Code (PR 12.3), reached through the helper. */
+  claude: ClaudePage;
+}
+
+export interface ClaudePage {
+  /** Whether Use Claude was pressed on this computer (chrome.storage.local, never synced). */
+  consent(): Promise<boolean>;
+  /** Keeps this computer's Use Claude. */
+  accept(): Promise<void>;
+  /** Claude Code's state from the helper's `status`; sends no prompt. */
+  status(): Promise<StatusReply>;
+  /** The client Test connection asks. */
+  client(): LlmClient;
 }
 
 export interface BuiltInModelPage {
@@ -148,6 +173,12 @@ export interface OptionsPage {
   checkBuiltIn(): Promise<void>;
   /** The built-in model's Download button (PR 11.13). */
   downloadBuiltIn(): Promise<void>;
+  /** Shows Claude Code's state (PR 12.3): Check again. */
+  checkClaude(): Promise<void>;
+  /** The notice's Use Claude (PR 12.3): saves Claude as the Model server. */
+  acceptClaude(): Promise<void>;
+  /** The notice's Cancel (PR 12.3): puts Model server back, saving nothing. */
+  cancelClaude(): Promise<void>;
 }
 
 function el<T extends HTMLElement>(doc: Document, id: string): T {
@@ -165,6 +196,14 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   const builtInStatus = el(doc, 'builtin-status');
   const builtInDownload = el<HTMLButtonElement>(doc, 'builtin-download');
   const builtInProgress = el<HTMLProgressElement>(doc, 'builtin-progress');
+  const claudeNotice = el(doc, 'claude-notice');
+  const claudeAccept = el<HTMLButtonElement>(doc, 'claude-accept');
+  const claudeCancel = el<HTMLButtonElement>(doc, 'claude-cancel');
+  const claudePanel = el(doc, 'claude-panel');
+  const claudeStatus = el(doc, 'claude-status');
+  const claudeCheckButton = el<HTMLButtonElement>(doc, 'claude-check');
+  const claudeModelSelect = el<HTMLSelectElement>(doc, 'claudeModel');
+  const claudeChatModelSelect = el<HTMLSelectElement>(doc, 'claudeChatModel');
   const urlInput = el<HTMLInputElement>(doc, 'llmUrl');
   const modelSelect = el<HTMLSelectElement>(doc, 'model');
   const chatModelSelect = el<HTMLSelectElement>(doc, 'chatModel');
@@ -218,6 +257,9 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     urlInput.value = settings.llmUrl;
     setModelOptions(null, settings.model);
     setChatModelOptions(null, settings.chatModel);
+    claudeModelSelect.value = settings.claudeModel;
+    claudeChatModelSelect.value = settings.claudeChatModel;
+    showClaudeAbout();
     chatPlaceSelect.value = settings.chatOpensIn;
     temperatureInput.value = String(settings.temperature);
     temperatureValue.textContent = String(settings.temperature);
@@ -250,6 +292,8 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       llmUrl: urlInput.value.trim().replace(/\/+$/, ''),
       model: modelSelect.value,
       chatModel: chatModelSelect.value,
+      claudeModel: claudeModelSelect.value as ClaudeModel,
+      claudeChatModel: claudeChatModelSelect.value as ClaudeModel,
       chatOpensIn: chatPlaceSelect.value as Settings['chatOpensIn'],
       temperature: Number(temperatureInput.value),
       // An empty box becomes NaN so validation reports it instead of using 0.
@@ -393,11 +437,17 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   }
 
   async function save(): Promise<void> {
+    // Claude is only saved through the notice's Use Claude (PR 12.3).
+    if (accepting) return;
+    if (claudePending()) {
+      showSaveStatus('Not saved. Press Use Claude to send code to Claude, or Cancel.', true);
+      return;
+    }
     showSaveStatus('');
     setSaving(true);
     const editsBefore = edits;
     try {
-      const saved = await deps.saveSettings(readForm());
+      const saved = await deps.saveSettings(applicable(readForm()));
       showIssues([]);
       // A change made while saving was not saved (review on #83): keep it in
       // the form, and keep saying so.
@@ -405,8 +455,11 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
         showSaveStatus(UNSAVED_TEXT, true);
         return;
       }
+      lastSaved = saved;
       urlInput.value = saved.llmUrl;
       contextInput.value = saved.contextTokens > 0 ? String(saved.contextTokens) : '';
+      // With Claude, the hidden Ollama fields were not saved: show the saved ones again.
+      if (saved.modelServer === 'claude') fillOllamaFields(saved);
       showSaveStatus(SAVED_TEXT);
     } catch (error) {
       if (error instanceof SettingsValidationError) {
@@ -514,6 +567,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
 
   // Uses what is in the form, saved or not, so a setup can be tried before saving.
   async function testConnection(): Promise<void> {
+    if (serverSelect.value === 'claude') return testClaude();
     const values = validForm(['llmUrl', 'temperature', 'maxResponseTokens', 'keepAliveMinutes']);
     if (!values) {
       testStatus.textContent = 'Fix the problems above, then test again.';
@@ -976,17 +1030,204 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     thinkingLine.replaceChildren();
   }
   function followServer(): Promise<void> {
-    if (serverSelect.value === 'chrome') {
+    const server = serverSelect.value as Settings['modelServer'];
+    for (const part of doc.querySelectorAll<HTMLElement>('[data-ollama-only]')) {
+      part.hidden = server === 'claude';
+    }
+    for (const part of doc.querySelectorAll<HTMLElement>('[data-claude-only]')) {
+      part.hidden = server !== 'claude';
+    }
+    // With Claude only clicks send code (review on #88): the hover and
+    // Explain ahead settings stay as saved for Ollama, but cannot be changed here.
+    hoverInput.disabled = server === 'claude';
+    aheadSelect.disabled = server === 'claude';
+    if (server !== 'claude') {
+      claudeCheck++;
+      claudeNotice.hidden = true;
+      claudePanel.hidden = true;
+      previousServer = server;
+    }
+    if (server === 'chrome') {
       clearOllamaStatus();
       return checkBuiltIn();
     }
+    if (server === 'claude') {
+      clearOllamaStatus();
+      void checkBuiltIn();
+      if (!claudeAccepted) {
+        // The first pick (PR 12.3): nothing is asked or saved until Use Claude.
+        claudeCheck++;
+        claudePanel.hidden = true;
+        claudeNotice.hidden = false;
+        claudeCancel.focus();
+        return Promise.resolve();
+      }
+      claudeNotice.hidden = true;
+      previousServer = server;
+      return checkClaude();
+    }
     return Promise.all([checkBuiltIn(), refreshModels()]).then(() => {});
+  }
+
+  // --- Claude (PR 12.3) ---
+
+  // Whether Use Claude has been pressed on this computer, now or before.
+  let claudeAccepted = false;
+  // Where Cancel puts Model server back to.
+  let previousServer: Settings['modelServer'] = DEFAULT_SETTINGS.modelServer;
+  // The settings as last loaded or saved, so Cancel can tell whether
+  // anything else in the form is still unsaved.
+  let lastSaved: Settings = { ...DEFAULT_SETTINGS };
+
+  function claudePending(): boolean {
+    return serverSelect.value === 'claude' && !claudeAccepted;
+  }
+
+  // With Claude, the hidden Ollama-only fields are left out of a save, so
+  // a value there the user cannot see cannot stop it (review on #88); the
+  // saved Ollama settings stay as they were.
+  function applicable(values: Settings): Partial<Settings> {
+    if (values.modelServer !== 'claude') return values;
+    const update: Partial<Settings> = { ...values };
+    for (const field of OLLAMA_ONLY_FIELDS) delete update[field];
+    return update;
+  }
+
+  function fillOllamaFields(saved: Settings): void {
+    urlInput.value = saved.llmUrl;
+    setModelOptions(null, saved.model);
+    setChatModelOptions(null, saved.chatModel);
+    temperatureInput.value = String(saved.temperature);
+    temperatureValue.textContent = String(saved.temperature);
+    contextInput.value = saved.contextTokens > 0 ? String(saved.contextTokens) : '';
+    keepAliveInput.value = String(saved.keepAliveMinutes);
+    thinkInput.checked = saved.letModelThink;
+    showIssues([]);
+  }
+
+  function formMatchesSaved(): boolean {
+    const shown = applicable(readForm());
+    const saved = Object.fromEntries(
+      Object.keys(shown).map((field) => [field, lastSaved[field as SettingsField]]),
+    );
+    return JSON.stringify(shown) === JSON.stringify(saved);
+  }
+
+  // While Use Claude saves, nothing else may change the choice (review on
+  // #88): Model server, Cancel, Save and Test connection wait.
+  let accepting = false;
+  function setAccepting(on: boolean): void {
+    accepting = on;
+    for (const control of [
+      serverSelect,
+      claudeAccept,
+      claudeCancel,
+      saveButton,
+      saveTopButton,
+      testButton,
+    ]) {
+      control.disabled = on;
+    }
+  }
+
+  // The line under each Claude model dropdown, about the one picked.
+  function showClaudeAbout(): void {
+    for (const select of [claudeModelSelect, claudeChatModelSelect]) {
+      const about = el(doc, `${select.id}-about`);
+      const model = select.value;
+      about.textContent = isClaudeModel(model)
+        ? `${claudeModelLabel(model)}: ${CLAUDE_MODEL_ABOUT[model]}`
+        : '';
+    }
+  }
+
+  // Each check gets a number so an older answer cannot overwrite a newer one.
+  let claudeCheck = 0;
+  async function checkClaude(): Promise<void> {
+    if (serverSelect.value !== 'claude' || !claudeAccepted) return;
+    const thisCheck = ++claudeCheck;
+    claudePanel.hidden = false;
+    claudePanel.dataset.state = 'checking';
+    claudeStatus.textContent = 'Checking Claude Code…';
+    claudeCheckButton.disabled = true;
+    let shown: ClaudeStatusText;
+    try {
+      shown = claudeStatusText(await deps.claude.status());
+    } catch (error) {
+      const { message, fix } = describeLlmError(error, { platform: deps.platform });
+      shown = { state: 'problem', text: message, fix };
+    }
+    if (thisCheck !== claudeCheck) return;
+    claudeCheckButton.disabled = false;
+    claudePanel.dataset.state = shown.state;
+    const fixLine = doc.createElement('span');
+    fixLine.className = 'fix';
+    fixLine.append(...withCode(doc, shown.fix));
+    claudeStatus.replaceChildren(shown.text, ...(shown.fix ? [' ', fixLine] : []));
+  }
+
+  async function acceptClaude(): Promise<void> {
+    if (accepting || !claudePending()) return;
+    setAccepting(true);
+    try {
+      // This computer's consent first: Model server alone, synced, never sends code.
+      await deps.claude.accept();
+      claudeAccepted = true;
+      lastSaved = await deps.saveSettings({ modelServer: 'claude' });
+    } catch (error) {
+      showSaveStatus(`Not saved: ${errorMessage(error)}`, true);
+      return;
+    } finally {
+      setAccepting(false);
+    }
+    if (formMatchesSaved()) showSaveStatus(SAVED_TEXT);
+    else showSaveStatus(UNSAVED_TEXT, true);
+    await followServer();
+  }
+
+  async function cancelClaude(): Promise<void> {
+    if (accepting) return;
+    serverSelect.value = previousServer;
+    // Picking Claude marked the form unsaved; with it put back, only other
+    // changes still are.
+    if (formMatchesSaved()) showSaveStatus('');
+    await followServer();
+    serverSelect.focus();
+  }
+
+  async function testClaude(): Promise<void> {
+    if (claudePending()) {
+      testStatus.textContent = 'Press Use Claude first.';
+      return;
+    }
+    const model = claudeModelSelect.value as ClaudeModel;
+    const maxTokens = Number(maxTokensInput.value);
+    testButton.disabled = true;
+    testStatus.textContent = `Asking ${claudeModelLabel(model)}…`;
+    const started = now();
+    try {
+      const reply = await deps.claude.client().chat([{ role: 'user', content: TEST_PROMPT }], {
+        model,
+        maxResponseTokens: Math.min(maxTokens > 0 ? maxTokens : TEST_MAX_TOKENS, TEST_MAX_TOKENS),
+      });
+      const ms = Math.round(now() - started);
+      testStatus.textContent = `Reply from ${reply.model} in ${ms} ms: "${shorten(reply.content)}"`;
+    } catch (error) {
+      showLlmError(testStatus, 'Test failed.', error, { model: claudeModelLabel(model) });
+    } finally {
+      testButton.disabled = false;
+    }
   }
 
   // --- Start up ---
 
   serverSelect.addEventListener('change', () => void followServer());
   builtInDownload.addEventListener('click', () => void downloadBuiltIn());
+  claudeAccept.addEventListener('click', () => void acceptClaude());
+  claudeCancel.addEventListener('click', () => void cancelClaude());
+  claudeCheckButton.addEventListener('click', () => void checkClaude());
+  claudeModelSelect.addEventListener('change', showClaudeAbout);
+  claudeChatModelSelect.addEventListener('change', showClaudeAbout);
 
   temperatureInput.addEventListener('input', () => {
     temperatureValue.textContent = temperatureInput.value;
@@ -1024,6 +1265,8 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     saveStatus.textContent = `Could not load saved settings: ${errorMessage(error)}`;
   }
   fillForm(settings);
+  lastSaved = settings;
+  claudeAccepted = await deps.claude.consent().catch(() => false);
   await followServer();
   try {
     measurements = await deps.loadMeasurements();
@@ -1047,7 +1290,97 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     measure,
     checkBuiltIn,
     downloadBuiltIn,
+    checkClaude,
+    acceptClaude,
+    cancelClaude,
   };
+}
+
+/** The fields that apply to Ollama only, hidden and not saved while Claude is picked. */
+export const OLLAMA_ONLY_FIELDS: readonly SettingsField[] = [
+  'llmUrl',
+  'model',
+  'chatModel',
+  'temperature',
+  'contextTokens',
+  'keepAliveMinutes',
+  'letModelThink',
+];
+
+/** The line about each Claude model under Model and Chat model (PR 12.3). */
+export const CLAUDE_MODEL_ABOUT: Readonly<Record<ClaudeModel, string>> = Object.freeze({
+  haiku: 'the fastest, and the lightest on your plan’s usage limits.',
+  sonnet: 'a good balance of speed and depth.',
+  opus: 'the most thorough, the slowest, and the one that uses your limits fastest.',
+});
+
+export interface ClaudeStatusText {
+  state: 'ready' | 'problem';
+  text: string;
+  /** What to do, with commands in backticks; empty when ready. */
+  fix: string;
+}
+
+const CHECK_AGAIN = 'then click Check again.';
+
+/** What the settings page says about Claude Code's state (PR 12.3), from the helper's `status`. */
+export function claudeStatusText(status: StatusReply): ClaudeStatusText {
+  const problem = (text: string, fix: string): ClaudeStatusText => ({
+    state: 'problem',
+    text,
+    fix,
+  });
+  switch (status.problem) {
+    case null: {
+      const plan = status.subscriptionType
+        ? `Claude ${status.subscriptionType[0]!.toUpperCase()}${status.subscriptionType.slice(1)} plan`
+        : 'Claude subscription';
+      const version = status.version ? ` ${status.version}` : '';
+      return {
+        state: 'ready',
+        text: `Claude Code${version} is ready, signed in to your ${plan}.`,
+        fix: '',
+      };
+    }
+    case 'not-installed':
+      return problem(
+        'Claude Code is not installed on this computer.',
+        `Install Claude Code, run \`claude auth login\`, ${CHECK_AGAIN}`,
+      );
+    case 'signed-out':
+      return problem(
+        'Claude Code is installed but not signed in.',
+        `Run \`claude auth login\` and sign in with your Claude account, ${CHECK_AGAIN}`,
+      );
+    case 'console-account':
+      return problem(
+        'Claude Code is signed in with a Console account or an API key, which is billed per use rather than through your Claude plan.',
+        `Run \`claude auth logout\`, then \`claude auth login\`, and pick your Claude Pro or Max subscription; ${CHECK_AGAIN}`,
+      );
+    case 'not-anthropic':
+      return problem(
+        `Claude Code is not signed in to your Claude subscription with Anthropic${
+          status.apiProvider && status.apiProvider !== 'firstParty'
+            ? ` (it uses ${status.apiProvider})`
+            : status.authMethod
+              ? ` (it signs in with ${status.authMethod})`
+              : ''
+        }.`,
+        `Sign Claude Code in with your own Claude Pro or Max account (\`claude auth login\`), ${CHECK_AGAIN}`,
+      );
+    case 'managed-policy':
+      return problem(
+        status.subscriptionType && !['pro', 'max'].includes(status.subscriptionType)
+          ? `Claude Code is signed in to a ${status.subscriptionType} plan. An organization's plan can carry settings the helper cannot check, so it refuses.`
+          : 'Your organization manages Claude Code on this computer, with settings the helper cannot check, so it refuses.',
+        'Claude through PR Explainer works only with a personal Pro or Max plan, on a computer where no organization manages Claude Code. Pick Ollama instead.',
+      );
+    default:
+      return problem(
+        `Claude Code cannot answer right now (${status.problem}).`,
+        `Run \`claude auth status\` in a terminal to see why, ${CHECK_AGAIN}`,
+      );
+  }
 }
 
 /**
@@ -1133,13 +1466,21 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-// Splits text on backticks: odd pieces become <code>, the rest stays text.
+// Splits text on backticks: odd pieces become <code>, the rest stays text,
+// with **bold** as <strong> (describeLlmError's fixes name settings so).
 function withCode(doc: Document, text: string): (string | HTMLElement)[] {
-  return text.split('`').map((piece, i) => {
-    if (i % 2 === 0) return piece;
-    const code = doc.createElement('code');
-    code.textContent = piece;
-    return code;
+  return text.split('`').flatMap((piece, i) => {
+    if (i % 2 === 1) {
+      const code = doc.createElement('code');
+      code.textContent = piece;
+      return [code];
+    }
+    return piece.split('**').map((part, j) => {
+      if (j % 2 === 0) return part;
+      const strong = doc.createElement('strong');
+      strong.textContent = part;
+      return strong;
+    });
   });
 }
 

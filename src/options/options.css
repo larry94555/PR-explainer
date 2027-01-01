@@ -84,6 +84,42 @@ button {
   font-size: 0.9em;
 }
 
+/* Claude (PR 12.3): the notice before the first request leaves the laptop,
+   shown in the page rather than as a browser dialog, and Claude Code's state. */
+.claude-notice {
+  margin: 0.6rem 0 0;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid #9a6700;
+  border-left-width: 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #9a6700 8%, Canvas);
+}
+
+.claude-notice p {
+  margin: 0 0 0.5rem;
+}
+
+.claude-notice .claude-notice-title {
+  font-weight: 600;
+}
+
+.claude-panel {
+  margin: 0.5rem 0 0;
+}
+
+.claude-panel p {
+  margin: 0 0 0.4rem;
+  font-size: 0.9em;
+}
+
+.claude-panel[data-state='ready'] #claude-status {
+  color: #1a7f37;
+}
+
+.claude-panel[data-state='problem'] #claude-status {
+  color: #9a6700;
+}
+
 .fix {
   display: block;
   margin-top: 0.15rem;
@@ -277,8 +313,18 @@ kbd {
   }
 
   .gpu-warn,
-  .note {
+  .note,
+  .claude-panel[data-state='problem'] #claude-status {
     color: #d29922;
+  }
+
+  .claude-panel[data-state='ready'] #claude-status {
+    color: #3fb950;
+  }
+
+  .claude-notice {
+    border-color: #d29922;
+    background: color-mix(in srgb, #d29922 10%, Canvas);
   }
 }
 
@@ -313,4 +359,8 @@ kbd {
 .save-bar .unsaved,
 #save-status.unsaved {
   font-weight: 600;
+}
+
+#claude-status .fix {
+  color: CanvasText;
 }

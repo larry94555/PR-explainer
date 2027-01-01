@@ -19,13 +19,17 @@
           <select id="modelServer" name="modelServer">
             <option value="ollama">Ollama</option>
             <option value="chrome">Chrome built-in</option>
+            <option value="claude">Claude (your subscription)</option>
           </select>
           <p class="hint">
-            <strong>Ollama</strong> runs the model you pick below. <strong>Chrome built-in</strong>
-            uses the small model that comes with recent versions of Chrome (Gemini Nano), so you can
-            try PR Explainer without installing Ollama. It also runs on this computer, but it is
-            smaller than a coding model, so its answers are simpler; Model, Chat model and Context
-            size apply to Ollama only.
+            <strong>Ollama</strong> runs the model you pick below.
+            <strong>Chrome built-in</strong> uses the small model that comes with recent versions of
+            Chrome (Gemini Nano), so you can try PR Explainer without installing Ollama. It also
+            runs on this computer, but it is smaller than a coding model, so its answers are
+            simpler; Model, Chat model and Context size apply to Ollama only.
+            <strong>Claude (your subscription)</strong> sends the code you click to Anthropic
+            through your own Claude Code, signed in to your Claude Pro or Max plan, and counts
+            against its usage limits.
           </p>
           <div id="builtin-panel" class="builtin" hidden>
             <p id="builtin-status" class="hint" role="status"></p>
@@ -34,16 +38,83 @@
               <progress id="builtin-progress" max="1" value="0" hidden></progress>
             </div>
           </div>
+          <div
+            id="claude-notice"
+            class="claude-notice"
+            role="alertdialog"
+            aria-labelledby="claude-notice-title"
+            aria-describedby="claude-notice-text"
+            hidden
+          >
+            <p id="claude-notice-title" class="claude-notice-title">
+              Code will leave this computer
+            </p>
+            <div id="claude-notice-text">
+              <p>
+                With Claude, the code you click, the code around it, and the PR's title and
+                description are sent to Anthropic, and so are your chat questions, with the code
+                they are about and the conversation so far. That includes code from private
+                repositories. They are handled under your Claude account's terms and privacy
+                settings, and each explanation and chat question counts against your plan's usage
+                limits.
+              </p>
+              <p>
+                Only what you click or ask is sent: Explain on hover and Explain ahead are off while
+                Claude is picked.
+              </p>
+              <p>
+                It works only with a personal Claude Pro or Max plan, on a computer where your
+                organization does not manage Claude Code. Otherwise Claude Code's helper refuses,
+                and this page says why.
+              </p>
+            </div>
+            <div class="row">
+              <button id="claude-accept" type="button">Use Claude</button>
+              <button id="claude-cancel" type="button">Cancel</button>
+            </div>
+          </div>
+          <div id="claude-panel" class="claude-panel" hidden>
+            <p id="claude-status" role="status"></p>
+            <div class="row">
+              <button id="claude-check" type="button">Check again</button>
+            </div>
+          </div>
           <p class="error" data-error-for="modelServer" role="alert"></p>
         </div>
 
-        <div class="field">
+        <div class="field" data-claude-only hidden>
+          <label for="claudeModel">Model</label>
+          <select id="claudeModel" name="claudeModel">
+            <option value="haiku">Claude Haiku</option>
+            <option value="sonnet">Claude Sonnet</option>
+            <option value="opus">Claude Opus</option>
+          </select>
+          <p id="claudeModel-about" class="hint" role="status"></p>
+          <p class="hint">
+            The model that explains lines and hunks. Haiku, the default, answers soonest.
+          </p>
+          <p class="error" data-error-for="claudeModel" role="alert"></p>
+        </div>
+
+        <div class="field" data-claude-only hidden>
+          <label for="claudeChatModel">Chat model</label>
+          <select id="claudeChatModel" name="claudeChatModel">
+            <option value="haiku">Claude Haiku</option>
+            <option value="sonnet">Claude Sonnet</option>
+            <option value="opus">Claude Opus</option>
+          </select>
+          <p id="claudeChatModel-about" class="hint" role="status"></p>
+          <p class="hint">The model that answers questions in the chat. Sonnet by default.</p>
+          <p class="error" data-error-for="claudeChatModel" role="alert"></p>
+        </div>
+
+        <div class="field" data-ollama-only>
           <label for="llmUrl">Ollama URL</label>
           <input id="llmUrl" name="llmUrl" type="url" spellcheck="false" />
           <p class="error" data-error-for="llmUrl" role="alert"></p>
         </div>
 
-        <div class="field">
+        <div class="field" data-ollama-only>
           <label for="model">Model</label>
           <div class="row">
             <select id="model" name="model"></select>
@@ -54,7 +125,7 @@
           <p class="error" data-error-for="model" role="alert"></p>
         </div>
 
-        <div class="field">
+        <div class="field" data-ollama-only>
           <label for="chatModel">Chat model</label>
           <select id="chatModel" name="chatModel"></select>
           <p class="hint">
@@ -82,7 +153,7 @@
           <p class="error" data-error-for="chatOpensIn" role="alert"></p>
         </div>
 
-        <div class="field">
+        <div class="field" data-ollama-only>
           <label for="temperature">
             Temperature <output id="temperature-value" for="temperature"></output>
           </label>
@@ -108,7 +179,7 @@
           <p class="error" data-error-for="maxResponseTokens" role="alert"></p>
         </div>
 
-        <div class="field">
+        <div class="field" data-ollama-only>
           <label for="contextTokens">Context size (tokens)</label>
           <input
             id="contextTokens"
@@ -127,7 +198,7 @@
           <p class="error" data-error-for="contextTokens" role="alert"></p>
         </div>
 
-        <div class="field">
+        <div class="field" data-ollama-only>
           <label for="keepAliveMinutes">Keep model loaded (minutes)</label>
           <input
             id="keepAliveMinutes"
@@ -155,6 +226,10 @@
             often shows the answer at once. Only one line is explained at a time, and moving to
             another line stops it. Nothing is sent while the model is still loading, while the tab
             is hidden, or on battery when background work is paused.
+          </p>
+          <p id="claude-hover-note" class="note" data-claude-only hidden>
+            Off while Claude is picked, so only lines you click are sent to Anthropic. Your choice
+            here is kept for Ollama.
           </p>
           <p class="error" data-error-for="explainOnHover" role="alert"></p>
         </div>
@@ -185,6 +260,10 @@
             with the code on screen, then the files next to it, then the rest, at most 500 lines per
             PR in each tab and again after a new commit. Both wait while you click or chat and while
             the tab is hidden. Off by default because it keeps the model busy and uses battery.
+          </p>
+          <p id="claude-ahead-note" class="note" data-claude-only hidden>
+            Off while Claude is picked, so only lines you click are sent to Anthropic. Your choice
+            here is kept for Ollama.
           </p>
           <p class="error" data-error-for="explainAhead" role="alert"></p>
         </div>
@@ -234,7 +313,7 @@
           <p class="error" data-error-for="skipInBackground" role="alert"></p>
         </div>
 
-        <div class="field">
+        <div class="field" data-ollama-only>
           <label class="check">
             <input id="letModelThink" name="letModelThink" type="checkbox" />
             Let the model think
@@ -353,7 +432,7 @@
         </p>
       </section>
 
-      <section id="speed" class="speed" aria-labelledby="speed-title">
+      <section id="speed" class="speed" data-ollama-only aria-labelledby="speed-title">
         <h2 id="speed-title">Speed</h2>
         <p id="gpu-status" role="status"></p>
         <div class="row">
@@ -386,7 +465,7 @@
         </table>
       </section>
 
-      <section id="faster" class="speed faster" aria-labelledby="faster-title">
+      <section id="faster" class="speed faster" data-ollama-only aria-labelledby="faster-title">
         <h2 id="faster-title">Make Ollama faster</h2>
         <p class="hint">
           Ollama has settings of its own that can make answers faster on a laptop. They are set
@@ -427,7 +506,8 @@
         <p>
           Your code stays on this computer. PR Explainer reads code from GitHub and sends it only to
           the Ollama URL above, which must be on this computer. It sends nothing anywhere else: no
-          analytics, no tracking.
+          analytics, no tracking. The one exception is Model server set to Claude (your
+          subscription): then the code you click is sent to Anthropic through your own Claude Code.
         </p>
         <p>
           <a

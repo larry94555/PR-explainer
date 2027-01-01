@@ -56,6 +56,9 @@ import {
   getSettings,
   saveSettings,
   serverSettings,
+  backgroundAllowed,
+  CLAUDE_CONSENT_KEY,
+  claudeConsentOf,
   storageKey,
   type Settings,
 } from './settings';
@@ -81,7 +84,8 @@ const createClient: typeof createLlmClient = (settings, options = {}) =>
  * The settings as the worker uses them: with Model server on Chrome
  * built-in, Model names the built-in model (serverSettings).
  */
-const workerSettings = async (): Promise<Settings> => serverSettings(await getSettings());
+const workerSettings = async (): Promise<Settings> =>
+  serverSettings(await getSettings(), await claudeConsentOf(chrome.storage.local));
 // A click that failed because Ollama is not running offers the built-in
 // model when it is ready (PR 11.13).
 const withOffer = createBuiltInOffer({
@@ -233,6 +237,9 @@ const explainQueue = createPrefetchQueue<ExplainPayload, ExplainResult | HunkRes
   onChange: () => savedQueue.changed(),
   // Every answer and failure says whether Ollama is up (PR 11.6).
   // A click that failed while Ollama is down may offer the built-in model (PR 11.13).
+  // With Claude, only clicks send code (review on #88): the queue is paused
+  // for the rest, and each handler refuses background work on the same
+  // settings it then uses (the job's priority travels in `options`).
   run: async (payload, options) =>
     payload.hunk
       ? noteResult(await explainHunk(payload, options))
@@ -274,6 +281,21 @@ const backgroundPause = createBackgroundPause({
     explainQueue.setPaused(paused);
     void toolbar.showPaused(paused);
   },
+});
+// With Claude, background jobs wait and only clicks run (review on #88):
+// followed as Model server (synced) or this computer's consent changes.
+const followClaudePause = async () => {
+  const settings = await workerSettings();
+  explainQueue.setPaused(!backgroundAllowed(settings, 'background'), 'claude');
+};
+void followClaudePause();
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (
+    (areaName === 'sync' && Object.hasOwn(changes, storageKey('modelServer'))) ||
+    (areaName === 'local' && Object.hasOwn(changes, CLAUDE_CONSENT_KEY))
+  ) {
+    void followClaudePause();
+  }
 });
 /** Whether any tab shows a GitHub PR (a tab's URL is read for GitHub only). */
 async function prTabOpen(): Promise<boolean> {

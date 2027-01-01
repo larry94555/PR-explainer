@@ -1,11 +1,12 @@
 // Entry point for options.html: runs the settings page with the real
 // chrome.storage settings and the Ollama client.
 import { builtInAvailability, downloadBuiltIn, promptApi } from '../llm/chromeAiClient';
+import { ClaudeCodeClient } from '../llm/claudeCodeClient';
 import { createLlmClient } from '../llm/createClient';
 import { detectPlatform } from '../llm/describeLlmError';
 import { loadMeasurements, saveMeasurement } from '../llm/speedTest';
 import { parseRatings, RATINGS_KEY } from '../ratings';
-import { getSettings, saveSettings } from '../settings';
+import { claudeConsentOf, getSettings, saveClaudeConsent, saveSettings } from '../settings';
 import { initOptionsPage } from './optionsPage';
 import { initShortcuts } from './shortcuts';
 
@@ -33,6 +34,14 @@ void initOptionsPage(document, {
       if (!api) throw new Error('This version of Chrome has no built-in model for extensions.');
       await downloadBuiltIn(api, onProgress);
     },
+  },
+  // Claude through the user's own Claude Code (PR 12.3), by the helper.
+  claude: {
+    // Kept on this computer only, never synced (review on #88).
+    consent: () => claudeConsentOf(chrome.storage.local),
+    accept: () => saveClaudeConsent(chrome.storage.local),
+    status: () => new ClaudeCodeClient().status(),
+    client: () => new ClaudeCodeClient(),
   },
   platform: detectPlatform(navigator.userAgent),
   loadMeasurements: () => loadMeasurements(chrome.storage.local),

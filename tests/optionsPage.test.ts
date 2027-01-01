@@ -2,6 +2,7 @@ import type { BuiltInAvailability } from '../src/llm/chromeAiClient';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { addMeasurement, type Measurement } from '../src/llm/speedTest';
+import type { StatusReply } from '../src/llm/claudeCodeClient';
 import { LlmError, type LlmClient, type ModelInfo } from '../src/llm/types';
 import {
   initOptionsPage,
@@ -33,6 +34,8 @@ const SAVED: Settings = {
   llmUrl: 'http://localhost:11434',
   model: 'qwen2.5-coder:7b',
   chatModel: '',
+  claudeModel: 'haiku',
+  claudeChatModel: 'sonnet',
   chatOpensIn: 'page',
   temperature: 0.4,
   maxResponseTokens: 512,
@@ -49,6 +52,18 @@ const SAVED: Settings = {
   streamAnswers: false,
   showPrompt: false,
   debugWindow: false,
+};
+
+const READY: StatusReply = {
+  type: 'status',
+  installed: true,
+  version: '2.1.358',
+  signedIn: true,
+  authMethod: 'claude.ai',
+  apiProvider: 'firstParty',
+  account: 'subscription',
+  subscriptionType: 'max',
+  problem: null,
 };
 
 const MODELS: ModelInfo[] = [{ name: 'llama3.2:3b' }, { name: 'qwen2.5-coder:7b' }];
@@ -74,8 +89,11 @@ function fakeDeps(
   saved: Settings = SAVED,
   kept: Measurement[] = [],
   rated: Rating[] = [],
+  claudeClient: LlmClient = fakeClient(),
+  consented = false,
 ) {
   let stored = { ...saved };
+  let consent = consented;
   let measured = [...kept];
   const deps = {
     getSettings: vi.fn(async () => ({ ...stored })),
@@ -97,6 +115,14 @@ function fakeDeps(
       measured = addMeasurement(measured, m);
       return [...measured];
     }),
+    claude: {
+      consent: vi.fn<OptionsPageDeps['claude']['consent']>(async () => consent),
+      accept: vi.fn<OptionsPageDeps['claude']['accept']>(async () => {
+        consent = true;
+      }),
+      status: vi.fn<OptionsPageDeps['claude']['status']>(async () => READY),
+      client: vi.fn<OptionsPageDeps['claude']['client']>(() => claudeClient),
+    },
   } satisfies OptionsPageDeps;
   return deps;
 }
@@ -888,6 +914,8 @@ describe('options page', () => {
       llmUrl: 'http://localhost:11434',
       model: 'llama3.2:3b',
       chatModel: '',
+      claudeModel: 'haiku',
+      claudeChatModel: 'sonnet',
       chatOpensIn: 'page',
       temperature: 1.5,
       maxResponseTokens: 2048,
@@ -1917,5 +1945,363 @@ describe('options page Model server (PR 11.13)', () => {
     expect(text('builtin-status')).toBe('Could not download it: Not enough disk space.');
     expect(download().disabled).toBe(false);
     expect(download().hidden).toBe(false);
+  });
+});
+
+describe('options page Claude (PR 12.3)', () => {
+  const flush = () => new Promise((done) => setTimeout(done, 0));
+  const server = () => $<HTMLSelectElement>('modelServer');
+  const notice = () => $('claude-notice');
+  const panel = () => $('claude-panel');
+  const ON_CLAUDE: Settings = { ...SAVED, modelServer: 'claude' };
+  // Claude picked, with Use Claude pressed on this computer.
+  const accepted = (saved: Settings = ON_CLAUDE, claude: LlmClient = fakeClient()) =>
+    fakeDeps(fakeClient(), saved, [], [], claude, true);
+  const pick = async (value: string) => {
+    server().value = value;
+    server().dispatchEvent(new Event('input', { bubbles: true }));
+    server().dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+  };
+  const shown = (selector: string) =>
+    [...document.querySelectorAll<HTMLElement>(selector)].map((part) => !part.hidden);
+
+  it('is the third choice, after Ollama and Chrome built-in', async () => {
+    await initOptionsPage(document, fakeDeps(fakeClient()));
+    expect([...server().options].map((o) => [o.value, o.textContent])).toEqual([
+      ['ollama', 'Ollama'],
+      ['chrome', 'Chrome built-in'],
+      ['claude', 'Claude (your subscription)'],
+    ]);
+  });
+
+  it('shows the notice on the first pick, and asks and saves nothing until Use Claude', async () => {
+    const deps = fakeDeps(fakeClient());
+    await initOptionsPage(document, deps);
+    expect(notice().hidden).toBe(true);
+    deps.createClient.mockClear();
+
+    await pick('claude');
+    expect(notice().hidden).toBe(false);
+    expect(notice().getAttribute('role')).toBe('alertdialog');
+    const says = (notice().textContent ?? '').replace(/\s+/g, ' ');
+    for (const part of [
+      'sent to Anthropic',
+      'private repositories',
+      "the PR's title and description",
+      'your chat questions',
+      'the conversation so far',
+      'Explain on hover and Explain ahead are off',
+      'privacy settings',
+      'usage limits',
+      'personal Claude Pro or Max plan',
+      'organization does not manage Claude Code',
+    ]) {
+      expect(says).toContain(part);
+    }
+    expect(document.activeElement?.id).toBe('claude-cancel');
+    expect(panel().hidden).toBe(true);
+    expect(deps.claude.status).not.toHaveBeenCalled();
+    expect(deps.createClient).not.toHaveBeenCalled();
+    expect(deps.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('puts Model server back on Cancel, with nothing saved', async () => {
+    const deps = fakeDeps(fakeClient(), { ...SAVED, modelServer: 'chrome' });
+    await initOptionsPage(document, deps);
+    await pick('claude');
+    expect(text('save-top-status')).toBe(UNSAVED_TEXT);
+
+    $<HTMLButtonElement>('claude-cancel').click();
+    await flush();
+    expect(server().value).toBe('chrome');
+    expect(notice().hidden).toBe(true);
+    expect(text('save-top-status')).toBe('');
+    expect(deps.saveSettings).not.toHaveBeenCalled();
+    expect(deps.claude.status).not.toHaveBeenCalled();
+  });
+
+  it('keeps other unsaved changes marked after Cancel', async () => {
+    const deps = fakeDeps(fakeClient());
+    const page = await initOptionsPage(document, deps);
+    $<HTMLInputElement>('maxResponseTokens').value = '300';
+    await pick('claude');
+    await page.cancelClaude();
+    expect(server().value).toBe('ollama');
+    expect(text('save-top-status')).toBe(UNSAVED_TEXT);
+  });
+
+  it('will not save Claude with Save while the notice is open', async () => {
+    const deps = fakeDeps(fakeClient());
+    const page = await initOptionsPage(document, deps);
+    await pick('claude');
+    await page.save();
+    expect(deps.saveSettings).not.toHaveBeenCalled();
+    expect(text('save-status')).toContain('Press Use Claude');
+  });
+
+  it('saves Claude and the acceptance on Use Claude, then shows that Claude Code is ready', async () => {
+    const deps = fakeDeps(fakeClient());
+    await initOptionsPage(document, deps);
+    await pick('claude');
+    $<HTMLButtonElement>('claude-accept').click();
+    await flush();
+
+    expect(deps.claude.accept).toHaveBeenCalledTimes(1);
+    expect(deps.saveSettings).toHaveBeenCalledWith({ modelServer: 'claude' });
+    expect(await deps.claude.consent()).toBe(true);
+    expect(await deps.getSettings()).toMatchObject({
+      modelServer: 'claude',
+      // The Ollama model stays saved.
+      model: 'qwen2.5-coder:7b',
+    });
+    expect(notice().hidden).toBe(true);
+    expect(panel().hidden).toBe(false);
+    expect(panel().dataset.state).toBe('ready');
+    expect(text('claude-status')).toBe(
+      'Claude Code 2.1.358 is ready, signed in to your Claude Max plan.',
+    );
+    expect(text('save-top-status')).toBe('Saved.');
+  });
+
+  it('shows no notice once it has been accepted', async () => {
+    const deps = accepted({ ...SAVED, modelServer: 'ollama' });
+    await initOptionsPage(document, deps);
+    await pick('claude');
+    expect(notice().hidden).toBe(true);
+    expect(panel().hidden).toBe(false);
+    expect(deps.claude.status).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['not-installed', {}, 'Claude Code is not installed on this computer.', 'claude auth login'],
+    ['signed-out', {}, 'Claude Code is installed but not signed in.', 'claude auth login'],
+    [
+      'console-account',
+      { authMethod: 'api_key', account: 'console' },
+      'billed per use rather than through your Claude plan',
+      'claude auth logout',
+    ],
+    [
+      'not-anthropic',
+      { apiProvider: 'bedrock' },
+      'not signed in to your Claude subscription with Anthropic (it uses bedrock)',
+      'claude auth login',
+    ],
+    [
+      'managed-policy',
+      { subscriptionType: 'team' },
+      'signed in to a team plan',
+      'personal Pro or Max plan',
+    ],
+    ['managed-policy', {}, 'Your organization manages Claude Code', 'personal Pro or Max plan'],
+  ] as const)('says when it is %s, with the fix', async (problem, more, says, fix) => {
+    const deps = accepted();
+    deps.claude.status.mockResolvedValue({ ...READY, ...more, problem });
+    await initOptionsPage(document, deps);
+    expect(panel().dataset.state).toBe('problem');
+    expect(text('claude-status')).toContain(says);
+    expect(document.querySelector('#claude-status .fix')?.textContent).toContain(fix);
+  });
+
+  it('says when the helper is not installed, with the command, and checks again', async () => {
+    const deps = accepted();
+    deps.claude.status.mockRejectedValueOnce(
+      new LlmError('helper-missing', 'The Claude Code helper is not installed.'),
+    );
+    const page = await initOptionsPage(document, deps);
+    expect(text('claude-status')).toContain('The Claude Code helper is not installed');
+    expect(document.querySelector('#claude-status .fix code')?.textContent).toBe(
+      'npm run helper:install',
+    );
+    // Bold setting names, not asterisks.
+    expect(text('claude-status')).not.toContain('**');
+
+    await page.checkClaude();
+    expect(deps.claude.status).toHaveBeenCalledTimes(2);
+    expect(panel().dataset.state).toBe('ready');
+  });
+
+  it('shows the Claude model dropdowns with Haiku and Sonnet by default, and a line on each', async () => {
+    await initOptionsPage(document, accepted());
+    const model = $<HTMLSelectElement>('claudeModel');
+    const chat = $<HTMLSelectElement>('claudeChatModel');
+    expect([...model.options].map((o) => o.textContent)).toEqual([
+      'Claude Haiku',
+      'Claude Sonnet',
+      'Claude Opus',
+    ]);
+    expect(model.value).toBe('haiku');
+    expect(chat.value).toBe('sonnet');
+    expect(text('claudeModel-about')).toContain('Claude Haiku: the fastest');
+    expect(text('claudeChatModel-about')).toContain('Claude Sonnet: a good balance');
+
+    model.value = 'opus';
+    model.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(text('claudeModel-about')).toContain('Claude Opus: the most thorough, the slowest');
+  });
+
+  it('hides the Ollama-only parts while Claude is picked, and shows them again for Ollama', async () => {
+    await initOptionsPage(document, accepted());
+    expect(shown('[data-ollama-only]').every((s) => !s)).toBe(true);
+    expect(shown('[data-claude-only]').every(Boolean)).toBe(true);
+    for (const id of ['llmUrl', 'keepAliveMinutes', 'speed-test', 'measure']) {
+      expect($(id).closest('[data-ollama-only]')).not.toBeNull();
+    }
+    // Explain on hover, Max response length and Save stay.
+    for (const id of ['explainOnHover', 'maxResponseTokens', 'save']) {
+      expect($(id).closest('[data-ollama-only]')).toBeNull();
+    }
+
+    await pick('ollama');
+    expect(shown('[data-ollama-only]').every(Boolean)).toBe(true);
+    expect(shown('[data-claude-only]').some(Boolean)).toBe(false);
+    expect(panel().hidden).toBe(true);
+  });
+
+  it('saves the Claude models with Save, keeping the Ollama models', async () => {
+    const deps = accepted({ ...ON_CLAUDE, chatModel: 'llama3.2:3b' });
+    const page = await initOptionsPage(document, deps);
+    $<HTMLSelectElement>('claudeModel').value = 'opus';
+    $<HTMLSelectElement>('claudeChatModel').value = 'haiku';
+    await page.save();
+    expect(await deps.getSettings()).toMatchObject({
+      modelServer: 'claude',
+      claudeModel: 'opus',
+      claudeChatModel: 'haiku',
+      model: 'qwen2.5-coder:7b',
+      chatModel: 'llama3.2:3b',
+    });
+  });
+
+  it('does not ask Ollama for anything while Claude is picked', async () => {
+    const ollama = fakeClient();
+    const deps = fakeDeps(ollama, ON_CLAUDE, [], [], fakeClient(), true);
+    await initOptionsPage(document, deps);
+    await flush();
+    expect(deps.createClient).not.toHaveBeenCalled();
+    expect(ollama.listModels).not.toHaveBeenCalled();
+    expect(text('models-status')).toBe('');
+  });
+
+  it('tests the connection with the picked Claude model', async () => {
+    const claude = fakeClient({
+      chat: vi.fn(async () => ({ content: 'OK', model: 'claude-opus-5-6' })),
+    });
+    const deps = accepted(ON_CLAUDE, claude);
+    const page = await initOptionsPage(document, deps);
+    $<HTMLSelectElement>('claudeModel').value = 'opus';
+    await page.testConnection();
+    expect(claude.chat).toHaveBeenCalledWith([{ role: 'user', content: TEST_PROMPT }], {
+      model: 'opus',
+      maxResponseTokens: 32,
+    });
+    expect(deps.createClient).not.toHaveBeenCalled();
+    expect(text('test-status')).toBe('Reply from claude-opus-5-6 in 250 ms: "OK"');
+  });
+
+  it('explains a failed Claude test with its fix', async () => {
+    const claude = fakeClient({
+      chat: vi.fn(async () => {
+        throw new LlmError('claude-signed-out', 'Claude Code is not signed in.');
+      }),
+    });
+    const page = await initOptionsPage(document, accepted(ON_CLAUDE, claude));
+    await page.testConnection();
+    expect(text('test-status')).toContain('Test failed. Claude Code is not signed in.');
+    expect(document.querySelector('#test-status code')?.textContent).toBe('claude auth login');
+  });
+
+  it('will not test Claude before Use Claude', async () => {
+    const claude = fakeClient();
+    const page = await initOptionsPage(document, fakeDeps(fakeClient(), SAVED, [], [], claude));
+    await pick('claude');
+    await page.testConnection();
+    expect(claude.chat).not.toHaveBeenCalled();
+    expect(text('test-status')).toBe('Press Use Claude first.');
+  });
+
+  it('shows the notice when Claude was synced from another computer but not accepted on this one (review on #88)', async () => {
+    const deps = fakeDeps(fakeClient(), ON_CLAUDE);
+    await initOptionsPage(document, deps);
+    expect(server().value).toBe('claude');
+    expect(notice().hidden).toBe(false);
+    expect(panel().hidden).toBe(true);
+    expect(deps.claude.status).not.toHaveBeenCalled();
+
+    $<HTMLButtonElement>('claude-accept').click();
+    await flush();
+    expect(deps.claude.accept).toHaveBeenCalledTimes(1);
+    expect(panel().dataset.state).toBe('ready');
+  });
+
+  it('locks Model server, Cancel and Save while Use Claude saves (review on #88)', async () => {
+    const deps = fakeDeps(fakeClient());
+    let finish!: () => void;
+    deps.claude.accept.mockImplementationOnce(() => new Promise<void>((done) => (finish = done)));
+    const page = await initOptionsPage(document, deps);
+    await pick('claude');
+    const accepting = page.acceptClaude();
+    for (const id of ['modelServer', 'claude-accept', 'claude-cancel', 'save', 'save-top']) {
+      expect($<HTMLButtonElement>(id).disabled).toBe(true);
+    }
+    // Cancel and Save do nothing until it is done.
+    await page.cancelClaude();
+    await page.save();
+    expect(server().value).toBe('claude');
+    expect(deps.saveSettings).not.toHaveBeenCalled();
+
+    finish();
+    await accepting;
+    expect(deps.saveSettings).toHaveBeenCalledWith({ modelServer: 'claude' });
+    expect(server().value).toBe('claude');
+    for (const id of ['modelServer', 'claude-cancel', 'save', 'save-top']) {
+      expect($<HTMLButtonElement>(id).disabled).toBe(false);
+    }
+  });
+
+  it('saves a Claude model even with invalid Ollama fields left hidden, keeping the saved ones (review on #88)', async () => {
+    const deps = fakeDeps(fakeClient());
+    const page = await initOptionsPage(document, deps);
+    $<HTMLInputElement>('llmUrl').value = 'http://example.com:11434';
+    $<HTMLInputElement>('contextTokens').value = '12';
+    $<HTMLInputElement>('keepAliveMinutes').value = '';
+    await pick('claude');
+    await page.acceptClaude();
+    $<HTMLSelectElement>('claudeModel').value = 'sonnet';
+    await page.save();
+
+    expect(text('save-status')).toBe('Saved.');
+    expect(deps.saveSettings).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ llmUrl: expect.anything() }),
+    );
+    expect(await deps.getSettings()).toMatchObject({
+      modelServer: 'claude',
+      claudeModel: 'sonnet',
+      llmUrl: 'http://localhost:11434',
+      contextTokens: 0,
+      keepAliveMinutes: 30,
+    });
+    // The hidden fields show the saved values again.
+    expect($<HTMLInputElement>('llmUrl').value).toBe('http://localhost:11434');
+    expect($<HTMLInputElement>('keepAliveMinutes').value).toBe('30');
+    expect(errorFor('llmUrl')).toBe('');
+  });
+
+  it('turns Explain on hover and Explain ahead off while Claude is picked, keeping them for Ollama (review on #88)', async () => {
+    const deps = accepted({ ...ON_CLAUDE, explainOnHover: true, explainAhead: 'pr' });
+    const page = await initOptionsPage(document, deps);
+    expect($<HTMLInputElement>('explainOnHover').disabled).toBe(true);
+    expect($<HTMLSelectElement>('explainAhead').disabled).toBe(true);
+    expect($('claude-hover-note').hidden).toBe(false);
+    expect(text('claude-ahead-note')).toContain('only lines you click are sent to Anthropic');
+
+    await page.save();
+    expect(await deps.getSettings()).toMatchObject({ explainOnHover: true, explainAhead: 'pr' });
+
+    await pick('ollama');
+    expect($<HTMLInputElement>('explainOnHover').disabled).toBe(false);
+    expect($<HTMLSelectElement>('explainAhead').disabled).toBe(false);
+    expect($('claude-hover-note').hidden).toBe(true);
   });
 });

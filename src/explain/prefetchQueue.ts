@@ -113,7 +113,11 @@ export interface QueueEvent {
 }
 
 export interface QueueDeps<P, R> {
-  run(payload: P, options: { signal: AbortSignal; onChunk(text: string): void }): Promise<R>;
+  /** `priority` is the job's as it starts: a background job a click joined is a click. */
+  run(
+    payload: P,
+    options: { signal: AbortSignal; onChunk(text: string): void; priority: JobPriority },
+  ): Promise<R>;
   /** True when a result is a failure (a background job is then tried once more). */
   failed?(result: R): boolean;
   /** True when a result came from the cache, so the job is logged as skipped. */
@@ -189,7 +193,8 @@ export interface PrefetchQueue<P, R> {
 }
 
 /** Why background work is paused: on battery (PR 11.3) or Ollama down (PR 11.6). */
-export type PauseReason = 'battery' | 'ollama';
+/** PR 11.3, PR 11.6, and `claude`: Model server is on Claude (review on #88). */
+export type PauseReason = 'battery' | 'ollama' | 'claude';
 
 /** A background job as it is saved across a worker restart (PR 11.5). */
 export interface SavedJob<P> {
@@ -325,6 +330,7 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
     try {
       reply = deps.run(job.spec.payload, {
         signal: controller.signal,
+        priority: job.spec.priority,
         onChunk: (text) => {
           if (job.run !== run) return;
           run.chunks.push(text);

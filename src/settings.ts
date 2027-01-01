@@ -14,16 +14,17 @@
 // this module. The content script never imports it.
 
 import { CHROME_BUILT_IN_MODEL } from './llm/chromeAiClient';
-import { isClaudeModel } from './llm/claudeCodeClient';
+import { CLAUDE_MODELS, type ClaudeModel } from './llm/claudeCodeClient';
 import { isSameModel } from './llm/types';
 
 export interface Settings {
   /**
    * Model server (PR 11.13): `ollama` (the default), `chrome`, Chrome's
    * built-in model (src/llm/chromeAiClient.ts), or from PR 12.2 `claude`,
-   * the user's own Claude Code (src/llm/claudeCodeClient.ts), which the
-   * settings page cannot pick until PR 12.3. With `chrome` or `claude`, the
-   * service worker reads the settings through serverSettings.
+   * the user's own Claude Code (src/llm/claudeCodeClient.ts), picked on the
+   * settings page from PR 12.3. With `chrome` or `claude`, the service
+   * worker reads the settings through serverSettings, and `claude` is used
+   * only once this computer's Claude notice was accepted (claudeConsentOf).
    */
   modelServer: ModelServer;
   /** Base URL of the LLM server, for example the Ollama default. */
@@ -36,6 +37,15 @@ export interface Settings {
    * Explain ahead always use `model`. Read it through chatModelOf.
    */
   chatModel: string;
+  /**
+   * The Claude model explanations use with Model server on Claude (PR 12.3):
+   * Claude Code's alias `opus`, `sonnet` or `haiku` (the default, the
+   * fastest). Kept apart from Model, so the Ollama model comes back when
+   * Ollama is picked again.
+   */
+  claudeModel: ClaudeModel;
+  /** The Claude model chat questions use (PR 12.3): `sonnet` by default. */
+  claudeChatModel: ClaudeModel;
   /**
    * Chat opens in (PR 11.8): `page` (the default from PR 11.14) is the panel
    * that floats over the bottom right of the page (PR 5.2); `sidepanel` shows
@@ -191,6 +201,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   llmUrl: 'http://localhost:11434',
   model: '',
   chatModel: '',
+  claudeModel: 'haiku',
+  claudeChatModel: 'sonnet',
   chatOpensIn: 'page',
   temperature: 0.2,
   maxResponseTokens: 120,
@@ -249,28 +261,28 @@ export function chatSettings(settings: Settings): Settings {
  * it. Anything else is unchanged, so the cache key, ratings and the popup
  * name the built-in model.
  */
-export function serverSettings(settings: Settings): Settings {
-  if (settings.modelServer === 'claude') return claudeSettings(settings);
+export function serverSettings(settings: Settings, claudeAccepted = false): Settings {
+  if (settings.modelServer === 'claude') return claudeSettings(settings, claudeAccepted);
   if (settings.modelServer !== 'chrome') return settings;
   return { ...settings, model: CHROME_BUILT_IN_MODEL, chatModel: '', contextTokens: 0 };
 }
 
-/** The Claude model explanations use when Model names an Ollama model (PR 12.2): the fastest. */
-export const DEFAULT_CLAUDE_MODEL = 'haiku';
-
 /**
- * With Model server on Claude (PR 12.2), Model and Chat model are Claude
- * Code's aliases (opus, sonnet or haiku). One that still names an Ollama
- * model gives way: Model to Haiku, Chat model to the same as explanations.
- * The context window is the Claude model's own (Context size on automatic
- * reads it from the client's table).
+ * With Model server on Claude (PR 12.2), Model and Chat model are the Claude
+ * models picked for it (claudeModel and claudeChatModel, PR 12.3), so the
+ * cache key, ratings and the popup name them. The context window is the
+ * Claude model's own (Context size on automatic reads it from the client's
+ * table). Until the notice has been accepted on this computer (PR 12.3,
+ * claudeConsentOf), Claude is not used: the settings read as Ollama, so no
+ * code goes to Anthropic, even when Model server on Claude was synced from
+ * another computer.
  */
-function claudeSettings(settings: Settings): Settings {
-  const { model, chatModel } = settings;
+function claudeSettings(settings: Settings, claudeAccepted: boolean): Settings {
+  if (!claudeAccepted) return { ...settings, modelServer: 'ollama' };
   return {
     ...settings,
-    model: isClaudeModel(model) ? model : DEFAULT_CLAUDE_MODEL,
-    chatModel: isClaudeModel(chatModel) ? chatModel : '',
+    model: settings.claudeModel,
+    chatModel: settings.claudeChatModel,
     contextTokens: 0,
   };
 }
@@ -341,6 +353,14 @@ function checkField(field: SettingsField, value: unknown): string | null {
       return typeof value === 'string' ? null : 'Model must be text.';
     case 'chatModel':
       return typeof value === 'string' ? null : 'Chat model must be text.';
+    case 'claudeModel':
+      return (CLAUDE_MODELS as readonly unknown[]).includes(value)
+        ? null
+        : 'Model must be Claude Opus, Sonnet or Haiku.';
+    case 'claudeChatModel':
+      return (CLAUDE_MODELS as readonly unknown[]).includes(value)
+        ? null
+        : 'Chat model must be Claude Opus, Sonnet or Haiku.';
     case 'temperature':
       return checkNumber(value, TEMPERATURE_RANGE, false, 'Temperature');
     case 'maxResponseTokens':
@@ -515,6 +535,42 @@ export async function saveSettings(
   if (Object.keys(items).length > 0) await storage.set(items);
   return getSettings(storage);
 }
+
+/**
+ * Where this computer keeps the user's Use Claude (PR 12.3, review on #88):
+ * in chrome.storage.local, never synced, since Model server is a synced
+ * setting and the notice must be accepted on each computer that would send
+ * code, before it does.
+ */
+export const CLAUDE_CONSENT_KEY = 'claudeConsent';
+
+/** Whether Use Claude was pressed on this computer. Anything but `true` is no. */
+export async function claudeConsentOf(local: StorageAreaLike): Promise<boolean> {
+  return (await local.get([CLAUDE_CONSENT_KEY]))[CLAUDE_CONSENT_KEY] === true;
+}
+
+/** Keeps this computer's Use Claude. */
+export async function saveClaudeConsent(local: StorageAreaLike): Promise<void> {
+  await local.set({ [CLAUDE_CONSENT_KEY]: true });
+}
+
+/**
+ * Whether a queue job may run with these worker settings (review on #88):
+ * with Claude, only clicks (and Regenerate, a click) send code; Explain on
+ * hover, Explain ahead and hunks wait, since the notice speaks of code you
+ * click and each request counts against the plan's limits. PR 12.5 lets
+ * the user turn them on for Claude.
+ */
+export function backgroundAllowed(
+  settings: Pick<Settings, 'modelServer'>,
+  priority: string,
+): boolean {
+  return settings.modelServer !== 'claude' || priority === 'click';
+}
+
+/** Why a background job did not run with Claude. */
+export const CLAUDE_BACKGROUND_OFF =
+  'Explain on hover and Explain ahead are off while Claude is picked.';
 
 /** Requests at once as stored, or the default when it is not a valid value. */
 export function requestsAtOnceOf(stored: unknown): number {

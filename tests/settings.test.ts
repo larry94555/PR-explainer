@@ -20,6 +20,10 @@ import {
   validateSettings,
   type Settings,
   type StorageAreaLike,
+  backgroundAllowed,
+  CLAUDE_CONSENT_KEY,
+  claudeConsentOf,
+  saveClaudeConsent,
 } from '../src/settings';
 import {
   DEFAULT_SKIP_PATTERNS as CONTENT_SKIP_PATTERNS,
@@ -158,21 +162,90 @@ describe('settings', () => {
       expect((await getSettings(storage)).modelServer).toBe('claude');
     });
 
-    it('sends Claude its own models, and gives way when Model names an Ollama one (PR 12.2)', () => {
-      const claude = { ...DEFAULT_SETTINGS, modelServer: 'claude' as const, contextTokens: 8192 };
-      expect(serverSettings({ ...claude, model: 'sonnet', chatModel: 'opus' })).toEqual({
-        ...claude,
-        model: 'sonnet',
-        chatModel: 'opus',
-        contextTokens: 0,
-      });
-      const fromOllama = serverSettings({
-        ...claude,
+    it('sends Claude its own models, keeping the Ollama ones saved apart (PR 12.3)', () => {
+      const claude = {
+        ...DEFAULT_SETTINGS,
+        modelServer: 'claude' as const,
+        model: 'qwen2.5-coder:7b',
+        chatModel: 'qwen2.5-coder:14b',
+        contextTokens: 8192,
+      };
+      const used = serverSettings(claude, true);
+      expect(used).toEqual({ ...claude, model: 'haiku', chatModel: 'sonnet', contextTokens: 0 });
+      expect(chatSettings(used).model).toBe('sonnet');
+      expect(
+        serverSettings({ ...claude, claudeModel: 'opus', claudeChatModel: 'haiku' }, true),
+      ).toMatchObject({ model: 'opus', chatModel: 'haiku' });
+      // The Ollama models are still there for when Ollama is picked again.
+      expect(serverSettings({ ...claude, modelServer: 'ollama' }, true)).toMatchObject({
         model: 'qwen2.5-coder:7b',
         chatModel: 'qwen2.5-coder:14b',
       });
-      expect(fromOllama).toMatchObject({ model: 'haiku', chatModel: '', contextTokens: 0 });
-      expect(chatSettings(fromOllama).model).toBe('haiku');
+    });
+
+    it('defaults to Haiku for explanations and Sonnet for the chat (PR 12.3)', () => {
+      expect(DEFAULT_SETTINGS).toMatchObject({
+        claudeModel: 'haiku',
+        claudeChatModel: 'sonnet',
+      });
+    });
+
+    it('saves Opus, Sonnet or Haiku, refuses others, and reads an unknown one as Haiku (PR 12.3)', async () => {
+      const storage = fakeStorage();
+      await saveSettings({ claudeModel: 'opus', claudeChatModel: 'haiku' }, storage);
+      expect(await getSettings(storage)).toMatchObject({
+        claudeModel: 'opus',
+        claudeChatModel: 'haiku',
+      });
+      await expectRejectedFields(
+        saveSettings(
+          { claudeModel: 'qwen2.5-coder:7b' as 'haiku', claudeChatModel: 'gpt' as 'haiku' },
+          storage,
+        ),
+        ['claudeModel', 'claudeChatModel'],
+      );
+      storage.data[storageKey('claudeModel')] = 'claude-3-opus';
+      storage.data[storageKey('claudeChatModel')] = 7;
+      expect(await getSettings(storage)).toMatchObject({
+        claudeModel: 'haiku',
+        claudeChatModel: 'sonnet',
+      });
+    });
+
+    it('does not use Claude until its notice is accepted on this computer (PR 12.3)', async () => {
+      const onClaude = { ...DEFAULT_SETTINGS, modelServer: 'claude' as const };
+      expect(serverSettings(onClaude)).toEqual({ ...onClaude, modelServer: 'ollama' });
+      expect(serverSettings(onClaude, false).modelServer).toBe('ollama');
+      expect(serverSettings(onClaude, true).modelServer).toBe('claude');
+    });
+
+    it('keeps the consent on this computer, not in the synced settings (review on #88)', async () => {
+      // Model server on Claude, synced from a computer where it was accepted.
+      const sync = fakeStorage({ [storageKey('modelServer')]: 'claude' });
+      const local = fakeStorage();
+      const settings = await getSettings(sync);
+      expect(settings.modelServer).toBe('claude');
+      expect(await claudeConsentOf(local)).toBe(false);
+      expect(serverSettings(settings, await claudeConsentOf(local)).modelServer).toBe('ollama');
+
+      await saveClaudeConsent(local);
+      expect(local.data).toEqual({ [CLAUDE_CONSENT_KEY]: true });
+      expect(sync.data).toEqual({ [storageKey('modelServer')]: 'claude' });
+      expect(serverSettings(settings, await claudeConsentOf(local)).modelServer).toBe('claude');
+      // Only true counts.
+      expect(await claudeConsentOf(fakeStorage({ [CLAUDE_CONSENT_KEY]: 'yes' }))).toBe(false);
+      // Not a setting, so it cannot be synced by a save.
+      expect(Object.keys(DEFAULT_SETTINGS)).not.toContain('claudeConsent');
+    });
+
+    it('lets only clicks run with Claude (review on #88)', () => {
+      const claude = { modelServer: 'claude' as const };
+      expect(backgroundAllowed(claude, 'click')).toBe(true);
+      for (const priority of ['hovered', 'on-screen', 'near-screen', 'rest']) {
+        expect(backgroundAllowed(claude, priority)).toBe(false);
+        expect(backgroundAllowed({ modelServer: 'ollama' }, priority)).toBe(true);
+        expect(backgroundAllowed({ modelServer: 'chrome' }, priority)).toBe(true);
+      }
     });
   });
 
@@ -231,6 +304,10 @@ describe('settings', () => {
         model: '',
         // "Same as explanations" (PR 9.14).
         chatModel: '',
+        // Claude: the fastest explains, a balanced one chats, and nothing is
+        // sent until the notice is accepted (PR 12.3).
+        claudeModel: 'haiku',
+        claudeChatModel: 'sonnet',
         chatOpensIn: 'page',
         temperature: 0.2,
         // One sentence per section arrives sooner (PR 8.4, PR 9.8).
@@ -292,6 +369,8 @@ describe('settings', () => {
         llmUrl: 'http://127.0.0.1:8080',
         model: 'qwen2.5-coder:1.5b',
         chatModel: 'qwen2.5-coder:7b',
+        claudeModel: 'opus' as const,
+        claudeChatModel: 'opus' as const,
         chatOpensIn: 'page' as const,
         temperature: 0.7,
         maxResponseTokens: 2048,

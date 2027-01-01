@@ -30,6 +30,7 @@ import type {
   ErrorReply,
   HostReply,
   HostRequest,
+  StatusReply,
 } from '../../helper/claudeHost.ts';
 import { estimateTokens } from '../explain/tokenBudget';
 import type { RoundTripLog, TrackedRoundTrip } from '../net/roundTrips';
@@ -44,6 +45,8 @@ import {
   type ModelContext,
   type ModelInfo,
 } from './types';
+
+export type { ClaudeModel, StatusReply };
 
 /** The name the helper is registered under with Chrome (helper/claudeHost.ts HOST_NAME). */
 export const CLAUDE_HOST_NAME = 'com.pr_explainer.claude_code';
@@ -249,6 +252,20 @@ export class ClaudeCodeClient implements LlmClient {
   constructor(options: ClaudeCodeClientOptions = {}) {
     this.runtime = options.runtime ?? (() => chrome.runtime);
     this.roundTrips = options.roundTrips;
+  }
+
+  /**
+   * Whether Claude Code is installed and signed in, and what would stop an
+   * answer (PR 12.3, the settings page). Sends no prompt. Throws an LlmError,
+   * such as `helper-missing`, when the helper cannot be reached.
+   */
+  async status(options: { signal?: AbortSignal } = {}): Promise<StatusReply> {
+    for await (const reply of exchange(this.runtime(), { type: 'status' }, options.signal)) {
+      if (reply.type === 'status') return reply;
+      if (reply.type === 'error') throw helperError(reply);
+    }
+    // exchange() never ends without a reply or an error.
+    throw new LlmError('claude-error', 'The Claude Code helper sent back no status.');
   }
 
   async listModels(): Promise<ModelInfo[]> {

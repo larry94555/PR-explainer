@@ -17,11 +17,13 @@ import { describeLlmError, llmErrorKind } from '../llm/describeLlmError';
 import { chooseNumCtx } from '../llm/numCtx';
 import type { LlmErrorKind, LlmTimings } from '../llm/types';
 import { createRoundTripLog } from '../net/roundTrips';
+import { backgroundAllowed } from '../settings';
 import type { WorkerTrace } from '../trace/types';
 import { explainCacheKey } from './explainCache';
 import {
   createTaskRecorder,
   settingsContextTokens,
+  CLAUDE_BACKGROUND_FAILURE,
   toFileContext,
   toPrInfo,
   type ExplainDeps,
@@ -119,7 +121,7 @@ export function linePayload(payload: ExplainPayload, line: HunkLinePayload): Exp
 export function createHunkExplainHandler(deps: ExplainDeps) {
   return async (
     payload: ExplainPayload,
-    { onChunk, signal }: ExplainStreamOptions = {},
+    { onChunk, signal, priority = 'background' }: ExplainStreamOptions = {},
   ): Promise<HunkResult> => {
     const hunk = toHunkPayload(payload.hunk);
     if (!hunk) throw new Error('a hunk request needs a diff section and 1 to 15 lines');
@@ -141,6 +143,11 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
       trace: trace(),
     });
     const settings = await tasks.time('settings', 'Read settings', () => deps.getSettings());
+    // A hunk is background work: never sent to Claude (review on #88),
+    // checked on the settings this request goes on to use.
+    if (!backgroundAllowed(settings, priority)) {
+      return failed(CLAUDE_BACKGROUND_FAILURE.message, CLAUDE_BACKGROUND_FAILURE.fix);
+    }
     const { cache } = deps;
     const pr = typeof payload.pr === 'string' ? payload.pr : '';
     if (!cache || !pr || !settings.model) {
