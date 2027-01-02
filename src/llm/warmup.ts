@@ -34,6 +34,8 @@ import { isSameModel, type LlmClient } from './types';
  * What a warm-up did:
  * - repeat: this tab already warmed up for this PR.
  * - off: Keep model loaded is 0, so loading early would be undone at once.
+ * - claude: Model server is Claude (PR 12.5), which has no model to load:
+ *   nothing is sent, so no code leaves the laptop before a click.
  * - no-model: no model is picked yet.
  * - same-model: a chat warm-up, but chat uses the explanation model (PR 9.14).
  * - already-loaded: Ollama had the model in memory, so nothing was sent.
@@ -41,7 +43,7 @@ import { isSameModel, type LlmClient } from './types';
  * - failed: Ollama could not be reached or could not load the model.
  */
 export type WarmupOutcome =
-  'repeat' | 'off' | 'no-model' | 'same-model' | 'already-loaded' | 'loaded' | 'failed';
+  'repeat' | 'off' | 'claude' | 'no-model' | 'same-model' | 'already-loaded' | 'loaded' | 'failed';
 
 export interface WarmupPayload {
   /** The PR whose diffs were opened, as "owner/repo#17". */
@@ -163,6 +165,7 @@ export function createWarmup(deps: WarmupDeps): Warmup {
     } catch {
       return { outcome: 'failed' };
     }
+    if (settings.modelServer === 'claude') return { outcome: 'claude' };
     if (settings.keepAliveMinutes === 0) return { outcome: 'off' };
     if (!settings.model) return { outcome: 'no-model' };
     if (forChat) {

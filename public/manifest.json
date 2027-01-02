@@ -46,7 +46,7 @@
       "description": "Open chat"
     }
   },
-  "permissions": ["storage", "contextMenus", "sidePanel", "offscreen", "nativeMessaging"],
+  "permissions": ["storage", "contextMenus", "sidePanel", "offscreen", "nativeMessaging", "alarms"],
   "host_permissions": [
     "https://github.com/*",
     "http://localhost/*",

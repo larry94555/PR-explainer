@@ -1,4 +1,4 @@
-import { describeLlmError, detectPlatform } from '../src/llm/describeLlmError';
+import { describeLlmError, detectPlatform, llmErrorResetsAt } from '../src/llm/describeLlmError';
 import { LlmError, type LlmErrorKind } from '../src/llm/types';
 
 const URL = 'http://localhost:11434';
@@ -148,5 +148,15 @@ describe('detectPlatform', () => {
     ['Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0', 'other'],
   ] as const)('reads %s as %s', (userAgent, platform) => {
     expect(detectPlatform(userAgent)).toBe(platform);
+  });
+});
+
+describe('llmErrorResetsAt (PR 12.5)', () => {
+  it("gives a usage limit's reset time, for the Claude banner, and nothing for other errors", () => {
+    const at = '2027-01-02T13:00:00Z';
+    expect(llmErrorResetsAt(new LlmError('usage-limit', 'limit', { resetsAt: at }))).toBe(at);
+    expect(llmErrorResetsAt(new LlmError('usage-limit', 'limit'))).toBeUndefined();
+    expect(llmErrorResetsAt(new LlmError('claude-error', 'x', { resetsAt: at }))).toBeUndefined();
+    expect(llmErrorResetsAt(new Error('x'))).toBeUndefined();
   });
 });

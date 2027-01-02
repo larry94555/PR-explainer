@@ -409,6 +409,10 @@ export function createRoundTripLog(
       return {
         received(text) {
           if (entry.trip.status !== 'running') return;
+          // The wait for the first word (PR 12.5), starting Claude Code included.
+          if (entry.trip.firstTextMs === undefined && text !== '') {
+            entry.trip.firstTextMs = Math.max(0, now() - entry.startedAt);
+          }
           entry.text += text;
           entry.trip.bytesReceived += new TextEncoder().encode(text).length;
           if (now() - (entry.toldAt ?? 0) >= PROGRESS_MS) tell(entry);

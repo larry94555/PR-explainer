@@ -23,7 +23,12 @@
 // loaded without asking /api/ps.
 
 import { thinkOption, type ContextSizer, type ThinkingCheck } from '../llm/contextSize';
-import { describeLlmError, llmErrorKind, type Platform } from '../llm/describeLlmError';
+import {
+  describeLlmError,
+  llmErrorKind,
+  llmErrorResetsAt,
+  type Platform,
+} from '../llm/describeLlmError';
 import type { LoadedWindowMemory } from '../llm/loadedWindow';
 import { provenanceOf, sentToOf, type Provenance, type SentTo } from '../llm/sentTo';
 import type { ChatMessage, LlmClient, LlmErrorKind } from '../llm/types';
@@ -49,6 +54,8 @@ export type ChatResult =
       fix: string;
       /** Why the model call failed (PR 11.6: tells Ollama is down). */
       kind?: LlmErrorKind;
+      /** For usage-limit (PR 12.5): when the limit resets, when Claude Code said. */
+      resetsAt?: string;
     };
 
 export interface ChatStreamOptions {
@@ -141,7 +148,14 @@ export function createChatHandler(deps: ChatDeps) {
         platform: deps.platform,
       });
       const kind = llmErrorKind(error);
-      return { status: 'failed', message, fix, ...(kind && { kind }) };
+      const resetsAt = llmErrorResetsAt(error);
+      return {
+        status: 'failed',
+        message,
+        fix,
+        ...(kind && { kind }),
+        ...(resetsAt && { resetsAt }),
+      };
     }
   };
 }

@@ -63,7 +63,12 @@ import {
   type ContextSizer,
   type ThinkingCheck,
 } from '../llm/contextSize';
-import { describeLlmError, llmErrorKind, type Platform } from '../llm/describeLlmError';
+import {
+  describeLlmError,
+  llmErrorKind,
+  llmErrorResetsAt,
+  type Platform,
+} from '../llm/describeLlmError';
 import { createRoundTripLog, type RoundTripLog, type RoundTripSink } from '../net/roundTrips';
 import type { LoadedWindowMemory } from '../llm/loadedWindow';
 import { chooseNumCtx } from '../llm/numCtx';
@@ -201,6 +206,8 @@ export type ExplainResult =
       fix: string;
       /** Why the model call failed, when it did (PR 11.6: tells Ollama is down). */
       kind?: LlmErrorKind;
+      /** For usage-limit (PR 12.5): when the limit resets, when Claude Code said. */
+      resetsAt?: string;
       /**
        * A press's request held back with Claude (review on #89): nothing was
        * sent, and the click that follows asks again.
@@ -616,7 +623,15 @@ export function createExplainHandler(deps: ExplainDeps) {
         platform: deps.platform,
       });
       const kind = llmErrorKind(error);
-      return { status: 'failed', message, fix, ...(kind && { kind }), trace: trace() };
+      const resetsAt = llmErrorResetsAt(error);
+      return {
+        status: 'failed',
+        message,
+        fix,
+        ...(kind && { kind }),
+        ...(resetsAt && { resetsAt }),
+        trace: trace(),
+      };
     }
   };
 }

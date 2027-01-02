@@ -228,6 +228,8 @@ describe('round trip log (PR 9.2)', () => {
         bytesSent: 42,
         bytesReceived: 14,
         reply: 'Because it is.',
+        // The wait for the first word, starting Claude Code included (PR 12.5).
+        firstTextMs: 300,
         timings: { totalMs: 400 },
         messages: [{ role: 'user', content: 'Why?' }],
       }),

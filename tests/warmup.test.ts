@@ -193,6 +193,19 @@ describe('warm-up (PR 8.3)', () => {
     expect(client.runningModels).not.toHaveBeenCalled();
   });
 
+  it('loads nothing with Claude, for the page or the chat, and sends nothing (PR 12.5)', async () => {
+    const { warmup, client, createClient, log } = setup({
+      settings: { modelServer: 'claude', model: 'haiku', chatModel: 'sonnet' },
+    });
+    await expect(warmup.warmUp(1, PR)).resolves.toEqual({ outcome: 'claude' });
+    await expect(warmup.warmUp(1, { ...PR, for: 'chat' })).resolves.toEqual({ outcome: 'claude' });
+    expect(createClient).not.toHaveBeenCalled();
+    expect(client.runningModels).not.toHaveBeenCalled();
+    expect(client.loadModel).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    expect(warmup.inFlight()).toEqual([]);
+  });
+
   it('checks every time when it does not know the tab', async () => {
     const { warmup, client } = setup();
     await warmup.warmUp(undefined, PR);

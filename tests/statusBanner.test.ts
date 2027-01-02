@@ -1,8 +1,11 @@
+import { claudeProblem } from '../src/llm/claudeStatus';
 import {
   BANNER_ID,
   bannerPlatform,
   bannerText,
+  CLAUDE_STATUS_KEY,
   findStatusBanner,
+  followClaudeStatus,
   followOllamaStatus,
   OLLAMA_STATUS_KEY,
   removeStatusBanner,
@@ -164,5 +167,103 @@ describe('following the status in every tab (PR 11.6)', () => {
     expect(toBannerStatus(undefined)).toEqual({ state: 'unknown' });
     expect(toBannerStatus({ state: 'broken' })).toEqual({ state: 'unknown' });
     expect(toBannerStatus({ state: 'down', model: 5 })).toEqual({ state: 'down' });
+  });
+});
+
+describe('the Claude banner (PR 12.5)', () => {
+  const NOW = new Date('2027-01-02T10:00:00');
+  const useOllama = (host: HTMLElement) =>
+    host.shadowRoot!.querySelector<HTMLButtonElement>('.use-ollama')!;
+
+  it('shows nothing while Claude is fine, and never an Ollama message', () => {
+    expect(showStatusBanner(document, { state: 'ok' }, options())).toBeNull();
+    const host = showStatusBanner(document, claudeProblem('helper-missing'), options())!;
+    expect(parts(host).text).not.toContain('Ollama is not running');
+  });
+
+  it('says the helper is missing, with the command, and Try again', () => {
+    const host = showStatusBanner(document, claudeProblem('helper-missing'), options())!;
+    expect(host.dataset.state).toBe('helper-missing');
+    expect(parts(host).text).toContain('The Claude Code helper is not installed.');
+    expect(host.shadowRoot!.querySelector('code')!.textContent).toBe('npm run helper:install');
+    expect(useOllama(host).hidden).toBe(true);
+    expect(parts(host).retry.textContent).toBe('Try again');
+  });
+
+  it('says Claude Code is signed out, with the command', () => {
+    const host = showStatusBanner(document, claudeProblem('claude-signed-out'), options())!;
+    expect(parts(host).text).toContain('Claude Code is not signed in.');
+    expect(host.shadowRoot!.querySelector('code')!.textContent).toBe('claude auth login');
+  });
+
+  it('says when the usage limit resets, and offers Use Ollama until then', async () => {
+    const onUseOllama = vi.fn(async () => {});
+    const status = claudeProblem('usage-limit', '2027-01-02T13:30:00', NOW);
+    const host = showStatusBanner(document, status, options({ onUseOllama }))!;
+    expect(parts(host).text).toContain("You have reached your Claude plan's usage limit.");
+    expect(parts(host).text).toMatch(/It resets at 1:30/);
+    const button = useOllama(host);
+    expect(button.hidden).toBe(false);
+    expect(button.textContent).toBe('Use Ollama until then');
+    button.click();
+    button.click();
+    expect(onUseOllama).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(button.disabled).toBe(false);
+  });
+
+  it('says Use Ollama when Claude Code did not say when the limit resets', () => {
+    const host = showStatusBanner(
+      document,
+      claudeProblem('usage-limit'),
+      options({
+        onUseOllama: async () => {},
+      }),
+    )!;
+    expect(useOllama(host).textContent).toBe('Use Ollama');
+    expect(parts(host).text).toContain('did not say when it resets');
+  });
+
+  it('goes once the problem is fixed, and hides the button for another problem', () => {
+    const host = showStatusBanner(
+      document,
+      claudeProblem('usage-limit'),
+      options({
+        onUseOllama: async () => {},
+      }),
+    )!;
+    showStatusBanner(document, claudeProblem('claude-signed-out'), options());
+    expect(useOllama(host).hidden).toBe(true);
+    showStatusBanner(document, { state: 'ok' }, options());
+    expect(findStatusBanner(document)).toBeNull();
+  });
+
+  it('shows the words as text, never as HTML', () => {
+    const host = showStatusBanner(
+      document,
+      { state: 'helper-missing', message: '<img src=x>', fix: '<b>f</b>' },
+      options(),
+    )!;
+    expect(host.shadowRoot!.querySelector('img, b')).toBeNull();
+    expect(parts(host).text).toContain('<img src=x>');
+  });
+
+  it('follows the status the service worker keeps', () => {
+    const listeners: Parameters<StatusChangedEvent['addListener']>[0][] = [];
+    const heard = vi.fn();
+    const follower = followClaudeStatus({ addListener: (l) => void listeners.push(l) }, heard);
+    expect(follower.current()).toEqual({ state: 'ok' });
+    const fire = (value: unknown, area = 'local') =>
+      listeners.forEach((l) => l({ [CLAUDE_STATUS_KEY]: { newValue: value } }, area));
+    fire(claudeProblem('helper-missing'));
+    expect(follower.current().state).toBe('helper-missing');
+    fire(claudeProblem('helper-missing'));
+    expect(heard).toHaveBeenCalledTimes(1);
+    fire({ state: 'ok' }, 'sync');
+    expect(follower.current().state).toBe('helper-missing');
+    follower.set({ state: 'ok' });
+    expect(follower.current()).toEqual({ state: 'ok' });
+    expect(bannerText(follower.current(), 'windows')).toBeNull();
   });
 });

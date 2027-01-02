@@ -24,6 +24,13 @@ import {
   CLAUDE_CONSENT_KEY,
   claudeConsentOf,
   saveClaudeConsent,
+  CLAUDE_BACKGROUND_CONSENT_KEY,
+  claudeBackgroundConsentOf,
+  claudeBackgroundOff,
+  claudeConsentsOf,
+  claudeModeOf,
+  saveClaudeBackgroundConsent,
+  CLAUDE_CONTEXT_TOKENS,
 } from '../src/settings';
 import {
   DEFAULT_SKIP_PATTERNS as CONTENT_SKIP_PATTERNS,
@@ -171,7 +178,20 @@ describe('settings', () => {
         contextTokens: 8192,
       };
       const used = serverSettings(claude, true);
-      expect(used).toEqual({ ...claude, model: 'haiku', chatModel: 'sonnet', contextTokens: 0 });
+      // Claude's prompt budget is 32,000 tokens unless raised (PR 12.5), and
+      // background work is off until it is turned on for Claude.
+      expect(used).toEqual({
+        ...claude,
+        model: 'haiku',
+        chatModel: 'sonnet',
+        contextTokens: CLAUDE_CONTEXT_TOKENS,
+        explainOnHover: false,
+        explainAhead: 'off',
+      });
+      expect(CLAUDE_CONTEXT_TOKENS).toBe(32_000);
+      expect(serverSettings({ ...claude, claudeContextTokens: 100_000 }, true).contextTokens).toBe(
+        100_000,
+      );
       expect(chatSettings(used).model).toBe('sonnet');
       expect(
         serverSettings({ ...claude, claudeModel: 'opus', claudeChatModel: 'haiku' }, true),
@@ -238,13 +258,95 @@ describe('settings', () => {
       expect(Object.keys(DEFAULT_SETTINGS)).not.toContain('claudeConsent');
     });
 
-    it('lets only clicks run with Claude (review on #88)', () => {
-      const claude = { modelServer: 'claude' as const };
-      expect(backgroundAllowed(claude, 'click')).toBe(true);
-      for (const priority of ['hovered', 'on-screen', 'near-screen', 'rest']) {
-        expect(backgroundAllowed(claude, priority)).toBe(false);
-        expect(backgroundAllowed({ modelServer: 'ollama' }, priority)).toBe(true);
-        expect(backgroundAllowed({ modelServer: 'chrome' }, priority)).toBe(true);
+    it('lets only clicks run with Claude, unless hover or Explain ahead is on for it (PR 12.5)', () => {
+      const off = {
+        modelServer: 'claude' as const,
+        explainOnHover: false,
+        explainAhead: 'off' as const,
+      };
+      expect(backgroundAllowed(off, 'click')).toBe(true);
+      expect(claudeBackgroundOff(off)).toBe(true);
+      for (const priority of ['hovered', 'on-screen', 'near-screen', 'rest', 'press']) {
+        expect(backgroundAllowed(off, priority)).toBe(false);
+        expect(backgroundAllowed({ ...off, modelServer: 'ollama' }, priority)).toBe(true);
+        expect(backgroundAllowed({ ...off, modelServer: 'chrome' }, priority)).toBe(true);
+      }
+      const hover = { ...off, explainOnHover: true };
+      expect(backgroundAllowed(hover, 'hovered')).toBe(true);
+      expect(backgroundAllowed(hover, 'on-screen')).toBe(false);
+      expect(claudeBackgroundOff(hover)).toBe(false);
+      const ahead = { ...off, explainAhead: 'screen' as const };
+      expect(backgroundAllowed(ahead, 'hovered')).toBe(false);
+      for (const priority of ['on-screen', 'near-screen', 'rest']) {
+        expect(backgroundAllowed(ahead, priority)).toBe(true);
+      }
+      expect(claudeBackgroundOff({ ...off, modelServer: 'ollama' })).toBe(false);
+    });
+
+    it("uses Claude's own hover and Explain ahead, only once background work was accepted here (PR 12.5)", async () => {
+      const claude: Settings = {
+        ...DEFAULT_SETTINGS,
+        modelServer: 'claude',
+        explainOnHover: true,
+        explainAhead: 'pr',
+        claudeExplainOnHover: true,
+        claudeExplainAhead: 'screen',
+      };
+      // The defaults: off for Claude, whatever Ollama's are.
+      expect(DEFAULT_SETTINGS.claudeExplainOnHover).toBe(false);
+      expect(DEFAULT_SETTINGS.claudeExplainAhead).toBe('off');
+      expect(serverSettings(claude, { claude: true })).toMatchObject({
+        explainOnHover: false,
+        explainAhead: 'off',
+      });
+      expect(serverSettings(claude, { claude: true, background: true })).toMatchObject({
+        explainOnHover: true,
+        explainAhead: 'screen',
+      });
+      // Ollama keeps its own.
+      expect(
+        serverSettings({ ...claude, modelServer: 'ollama' }, { claude: true, background: true }),
+      ).toMatchObject({ explainOnHover: true, explainAhead: 'pr' });
+      // The consent is this computer's, never synced.
+      const local = fakeStorage();
+      expect(await claudeConsentsOf(local)).toEqual({ claude: false, background: false });
+      await saveClaudeBackgroundConsent(local);
+      expect(local.data).toEqual({ [CLAUDE_BACKGROUND_CONSENT_KEY]: true });
+      expect(await claudeBackgroundConsentOf(local)).toBe(true);
+      expect(Object.keys(DEFAULT_SETTINGS)).not.toContain(CLAUDE_BACKGROUND_CONSENT_KEY);
+      // What the content script follows.
+      expect(claudeModeOf(serverSettings(claude, { claude: true, background: true }))).toEqual({
+        using: true,
+        explainOnHover: true,
+        explainAhead: 'screen',
+      });
+      expect(claudeModeOf(serverSettings(claude, {}))).toEqual({
+        using: false,
+        explainOnHover: false,
+        explainAhead: 'off',
+      });
+    });
+
+    it('validates and keeps the Claude settings (PR 12.5)', async () => {
+      const sync = fakeStorage();
+      await saveSettings(
+        { claudeExplainOnHover: true, claudeExplainAhead: 'pr', claudeContextTokens: 64000 },
+        sync,
+      );
+      expect(await getSettings(sync)).toMatchObject({
+        claudeExplainOnHover: true,
+        claudeExplainAhead: 'pr',
+        claudeContextTokens: 64000,
+      });
+      for (const bad of [
+        { claudeExplainOnHover: 'yes' },
+        { claudeExplainAhead: 'all' },
+        { claudeContextTokens: 4096 },
+        { claudeContextTokens: 300000 },
+      ]) {
+        await expect(saveSettings(bad as Partial<Settings>, sync)).rejects.toThrow(
+          SettingsValidationError,
+        );
       }
     });
   });
@@ -308,6 +410,10 @@ describe('settings', () => {
         // sent until the notice is accepted (PR 12.3).
         claudeModel: 'haiku',
         claudeChatModel: 'sonnet',
+        // Claude's background work is off, and its prompt budget is 32,000 (PR 12.5).
+        claudeExplainOnHover: false,
+        claudeExplainAhead: 'off',
+        claudeContextTokens: 0,
         chatOpensIn: 'page',
         temperature: 0.2,
         // One sentence per section arrives sooner (PR 8.4, PR 9.8).
@@ -371,6 +477,9 @@ describe('settings', () => {
         chatModel: 'qwen2.5-coder:7b',
         claudeModel: 'opus' as const,
         claudeChatModel: 'opus' as const,
+        claudeExplainOnHover: true,
+        claudeExplainAhead: 'screen' as const,
+        claudeContextTokens: 48_000,
         chatOpensIn: 'page' as const,
         temperature: 0.7,
         maxResponseTokens: 2048,

@@ -5,6 +5,13 @@ import {
   PromptTooLargeError,
   type BudgetPart,
 } from '../src/explain/tokenBudget';
+import {
+  AUTO_CONTEXT_TOKENS,
+  createModelLookup,
+  promptBudget,
+  PROMPT_MARGIN_TOKENS,
+} from '../src/llm/contextSize';
+import { DEFAULT_SETTINGS, serverSettings, type Settings } from '../src/settings';
 
 // Samples with their real token counts. The counts are from the cl100k
 // tokenizer (the gpt-tokenizer npm package), a stand-in for the code models
@@ -159,5 +166,29 @@ describe('fitToBudget', () => {
     expect((caught as Error).message).toBe(
       `The prompt needs about ${estimateTokens(words(50))} tokens, but only 10 are available.`,
     );
+  });
+});
+
+describe("Claude's prompt budget (PR 12.5)", () => {
+  it('is 32,000 tokens, far below the model window, and Context size raises it', async () => {
+    const { contextTokens } = createModelLookup(() => {
+      throw new Error('Claude needs no lookup');
+    });
+    const claude: Settings = { ...DEFAULT_SETTINGS, modelServer: 'claude', contextTokens: 4096 };
+    const used = serverSettings(claude, true);
+    expect(await contextTokens(used)).toBe(32_000);
+    expect(promptBudget(32_000, used.maxResponseTokens)).toBe(
+      32_000 - used.maxResponseTokens - PROMPT_MARGIN_TOKENS,
+    );
+    // More than Ollama gets by default (4096 at most on automatic).
+    expect(32_000).toBeGreaterThan(AUTO_CONTEXT_TOKENS);
+    const raised = serverSettings({ ...claude, claudeContextTokens: 120_000 }, true);
+    expect(await contextTokens(raised)).toBe(120_000);
+    // Ollama's own Context size is not Claude's.
+    expect(serverSettings({ ...claude, modelServer: 'ollama' }, true).contextTokens).toBe(4096);
+    // A long file fits in Claude's budget where it would be trimmed for Ollama.
+    const file: BudgetPart = { label: 'file', text: 'word '.repeat(10_000), floor: '' };
+    expect(fitToBudget([file], promptBudget(32_000, 120)).trimmed).toEqual([]);
+    expect(fitToBudget([file], promptBudget(AUTO_CONTEXT_TOKENS, 120)).trimmed).toEqual(['file']);
   });
 });

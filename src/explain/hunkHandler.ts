@@ -13,7 +13,7 @@
 // and every line is missing, so each is asked on its own.
 
 import { promptBudget, thinkOption } from '../llm/contextSize';
-import { describeLlmError, llmErrorKind } from '../llm/describeLlmError';
+import { describeLlmError, llmErrorKind, llmErrorResetsAt } from '../llm/describeLlmError';
 import { chooseNumCtx } from '../llm/numCtx';
 import { sentToOf } from '../llm/sentTo';
 import type { LlmErrorKind, LlmTimings } from '../llm/types';
@@ -75,6 +75,8 @@ export type HunkResult =
       fix: string;
       /** Why the model call failed, when it did (PR 11.6). */
       kind?: LlmErrorKind;
+      /** For usage-limit (PR 12.5): when the limit resets, when Claude Code said. */
+      resetsAt?: string;
       trace?: WorkerTrace;
     };
 
@@ -136,11 +138,17 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
       ...tasks.trace(),
       roundTrips: roundTrips.list(tasks.origin),
     });
-    const failed = (message: string, fix: string, kind?: LlmErrorKind): HunkResult => ({
+    const failed = (
+      message: string,
+      fix: string,
+      kind?: LlmErrorKind,
+      resetsAt?: string,
+    ): HunkResult => ({
       status: 'failed',
       message,
       fix,
       ...(kind && { kind }),
+      ...(resetsAt && { resetsAt }),
       trace: trace(),
     });
     const settings = await tasks.time('settings', 'Read settings', () => deps.getSettings());
@@ -292,7 +300,7 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
         model: settings.model,
         platform: deps.platform,
       });
-      return failed(message, fix, llmErrorKind(error));
+      return failed(message, fix, llmErrorKind(error), llmErrorResetsAt(error));
     }
   };
 }

@@ -1,3 +1,4 @@
+import { CLAUDE_BACKGROUND_OFF } from '../src/settings';
 import { createExplainCache, type SessionStorageLike } from '../src/explain/explainCache';
 import { createExplainHandler, type ExplainDeps } from '../src/explain/explainHandler';
 import {
@@ -239,7 +240,14 @@ describe('explaining a whole hunk in one request', () => {
 });
 
 describe('background work with Claude (review on #88)', () => {
-  const CLAUDE: Settings = { ...SETTINGS, modelServer: 'claude', model: 'haiku' };
+  // As the worker reads them (serverSettings): background work off for Claude.
+  const CLAUDE: Settings = {
+    ...SETTINGS,
+    modelServer: 'claude',
+    model: 'haiku',
+    explainOnHover: false,
+    explainAhead: 'off',
+  };
 
   // Model server moves to Claude after the queue started the job: the
   // handler's own read of the settings is the one that decides.
@@ -266,11 +274,33 @@ describe('background work with Claude (review on #88)', () => {
       );
       expect(result).toMatchObject({
         status: 'failed',
-        message: 'Explain on hover and Explain ahead are off while Claude is picked.',
+        message: CLAUDE_BACKGROUND_OFF,
       });
       expect(env.createClient).not.toHaveBeenCalled();
       expect(env.chatStream).not.toHaveBeenCalled();
     }
+  });
+
+  it('sends a hovered line only with Explain on hover on for Claude, and hunks only with Explain ahead on (PR 12.5)', async () => {
+    const run = async (settings: Settings, priority: string, hunk = false) => {
+      const env = setup([part(1), part(2), part(3)].join('\n'));
+      const deps: ExplainDeps = { ...env.deps, getSettings: async () => settings };
+      const result = hunk
+        ? await createHunkExplainHandler(deps)(ask(), { priority })
+        : await createExplainHandler(deps)(
+            { context: LINES[0]!.context, pr: PR, cause: 'hover' },
+            { priority },
+          );
+      return { result, sent: env.chatStream.mock.calls.length > 0 };
+    };
+    const hover = { ...CLAUDE, explainOnHover: true };
+    expect((await run(hover, 'hovered')).sent).toBe(true);
+    expect((await run(hover, 'on-screen')).sent).toBe(false);
+    expect((await run(hover, 'on-screen', true)).sent).toBe(false);
+    const ahead = { ...CLAUDE, explainAhead: 'screen' as const };
+    expect((await run(ahead, 'hovered')).sent).toBe(false);
+    expect((await run(ahead, 'on-screen')).sent).toBe(true);
+    expect((await run(ahead, 'on-screen', true)).sent).toBe(true);
   });
 
   it('sends no hunk to Claude', async () => {

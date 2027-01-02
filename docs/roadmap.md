@@ -111,7 +111,7 @@ Each roadmap PR marks itself **Done** here (and in its heading) in the PR itself
 | 11.10 | Copy and pin a popup | Small | ✅ Done ([#79](https://github.com/larry94555/PR-explainer/pull/79)) |
 | 11.11 | Rate an answer | Small | ✅ Done ([#80](https://github.com/larry94555/PR-explainer/pull/80)) |
 | 11.12 | Ratings next to speed in the Speed test and report | Small | ✅ Done ([#81](https://github.com/larry94555/PR-explainer/pull/81)) |
-| 11.13 | Chrome's built-in model as an optional fallback | Medium | Not started |
+| 11.13 | Chrome's built-in model as an optional fallback | Medium | ✅ Done ([#82](https://github.com/larry94555/PR-explainer/pull/82)) |
 | 11.14 | Save at the top of settings, chat on the page by default, and the clicked code in the chat | Small | ✅ Done ([#83](https://github.com/larry94555/PR-explainer/pull/83)) |
 | 11.15 | Read GitHub's new Files changed markup | Small | ✅ Done ([#84](https://github.com/larry94555/PR-explainer/pull/84)) |
 | 12.0 | Plan Milestone 12 | Small | ✅ Done ([#85](https://github.com/larry94555/PR-explainer/pull/85)) |

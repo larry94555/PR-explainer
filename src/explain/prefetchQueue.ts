@@ -215,8 +215,12 @@ export interface PrefetchQueue<P, R> {
 }
 
 /** Why background work is paused: on battery (PR 11.3) or Ollama down (PR 11.6). */
-/** PR 11.3, PR 11.6, and `claude`: Model server is on Claude (review on #88). */
-export type PauseReason = 'battery' | 'ollama' | 'claude';
+/**
+ * PR 11.3, PR 11.6, `claude`: Model server is on Claude with no background
+ * work turned on for it (review on #88, PR 12.5), and `claude-status`: the
+ * Claude banner shows a problem (PR 12.5).
+ */
+export type PauseReason = 'battery' | 'ollama' | 'claude' | 'claude-status';
 
 /** A background job as it is saved across a worker restart (PR 11.5). */
 export interface SavedJob<P> {

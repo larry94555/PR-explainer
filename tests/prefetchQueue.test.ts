@@ -239,6 +239,25 @@ describe('paused while Ollama is down (PR 11.6)', () => {
   });
 });
 
+describe('paused for Claude (PR 12.5)', () => {
+  it('holds background work while the Claude banner shows, and still runs a click', async () => {
+    const env = setup();
+    env.queue.setPaused(true, 'claude-status');
+    void env.queue.add(env.job('a'));
+    void env.queue.add(env.job('h', 'hovered'));
+    expect(env.live()).toEqual([]);
+    const click = env.queue.add(env.job('x', 'click'));
+    expect(env.live().map((r) => r.payload)).toEqual(['x']);
+    env.live()[0]!.finish();
+    await expect(click).resolves.toMatchObject({ text: 'answer to x' });
+    // Background work turned on for Claude does not resume while the banner shows.
+    env.queue.setPaused(false, 'claude');
+    expect(env.live()).toEqual([]);
+    env.queue.setPaused(false, 'claude-status');
+    expect(env.live().map((r) => r.payload)).toEqual(['h']);
+  });
+});
+
 describe('paused on battery (PR 11.3)', () => {
   it('starts no background job while paused, and starts them once resumed', async () => {
     const env = setup();

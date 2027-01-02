@@ -16,9 +16,11 @@ import {
 } from './batteryState';
 import { setBadgeEnabled, setBadgeStatus, syncBadge } from './badge';
 import { createWorkerPort } from './workerPort';
+import { followClaudeMode } from './claudeMode';
 import {
   bannerPlatform,
   findStatusBanner,
+  followClaudeStatus,
   followOllamaStatus,
   removeStatusBanner,
   showStatusBanner,
@@ -443,6 +445,22 @@ const askWorkerHunk: NonNullable<ExplainAheadDeps['explainHunk']> = (request, { 
   );
 };
 
+// Claude (PR 12.5): with Claude picked, Explain on hover and Explain ahead
+// are Claude's own, off unless turned on for Claude (src/claudeMode.ts).
+const claudeMode = followClaudeMode(chrome.storage.local, chrome.storage.onChanged, (mode) => {
+  if (!hoverOn()) prefetcher.cancel();
+  if (aheadMode() === 'off') ahead.cancel();
+  else if (features.attached) ahead.restart();
+  reportPause();
+  // The banner is Claude's or Ollama's.
+  showBanner();
+  if (mode.using && features.attached) void askClaudeStatus();
+});
+/** Explain on hover as this page uses it: Claude's own while Claude is picked. */
+const hoverOn = () => claudeMode.hover(hoverSetting.current());
+/** Explain ahead as this page uses it: Claude's own while Claude is picked. */
+const aheadMode = () => claudeMode.ahead(aheadSetting.current());
+
 // Background work on battery (PR 11.3): on battery, with the setting on
 // Pause (the default), Explain on hover and Explain ahead send nothing new,
 // and the service worker's queue starts no background job (it hears from
@@ -470,7 +488,7 @@ const pauseReporter = createPauseReporter({
       paused: backgroundPause.paused(),
       onDiffs: features.attached,
       enabled: enabled.current(),
-      backgroundOn: hoverSetting.current() || aheadSetting.current() !== 'off',
+      backgroundOn: hoverOn() || aheadMode() !== 'off',
     }),
   send: (paused) => sendRequest('backgroundPaused', { paused }),
 });
@@ -479,8 +497,8 @@ const reportPause = () => pauseReporter.update();
 // Explain on hover (PR 8.7): with the setting on, resting the pointer on a
 // line starts its explanation, and a click joins it in the service worker's
 // queue (src/prefetch.ts, PR 10.3).
-const hoverSetting = trackHoverSetting(chrome.storage.sync, chrome.storage.onChanged, (on) => {
-  if (!on) prefetcher.cancel();
+const hoverSetting = trackHoverSetting(chrome.storage.sync, chrome.storage.onChanged, () => {
+  if (!hoverOn()) prefetcher.cancel();
   reportPause();
 });
 // Hover wait (PR 11.2): how long the pointer rests on a line first.
@@ -506,8 +524,8 @@ function describePrefetch(event: PrefetchEvent): string {
 // diff on GitHub's API, the code on screen first, up to 500 lines per PR and
 // head commit in this tab (each tab keeps its own count; lines another tab
 // already explained are cache hits and do not count); Requests at once sets how many requests it sends together.
-const aheadSetting = trackAheadSetting(chrome.storage.sync, chrome.storage.onChanged, (mode) => {
-  if (mode === 'off') ahead.cancel();
+const aheadSetting = trackAheadSetting(chrome.storage.sync, chrome.storage.onChanged, () => {
+  if (aheadMode() === 'off') ahead.cancel();
   else if (features.attached) ahead.restart();
   reportPause();
 });
@@ -519,7 +537,7 @@ const skipSetting = trackSyncValue(
   chrome.storage.onChanged,
   skipPatternsOf,
   () => {
-    if (features.attached && aheadSetting.current() !== 'off') ahead.restart();
+    if (features.attached && aheadMode() !== 'off') ahead.restart();
   },
 );
 /** The PR and its head commit, for Whole PR's per-PR limit. */
@@ -547,8 +565,8 @@ function describeAhead(event: AheadEvent): string {
 const ahead = createExplainAhead({
   explain: askWorker,
   explainHunk: askWorkerHunk,
-  isOn: () => aheadSetting.current() !== 'off',
-  wholePr: () => aheadSetting.current() === 'pr',
+  isOn: () => aheadMode() !== 'off',
+  wholePr: () => aheadMode() === 'pr',
   prLines: async () => {
     const pr = parsePrUrl(location.href);
     const result = pr ? await patchRequests.load(pr) : undefined;
@@ -642,23 +660,47 @@ function askOllamaStatus(retry = false): Promise<void> {
     () => {},
   );
 }
+// The Claude banner (PR 12.5): while Claude is picked, the helper missing,
+// Claude Code signed out or the usage limit reached shows one banner with
+// the fix instead of Ollama's; for the limit, Use Ollama until then.
+const claudeStatus = followClaudeStatus(chrome.storage.onChanged, () => showBanner());
+function askClaudeStatus(retry = false): Promise<void> {
+  return sendRequest('claudeStatus', retry ? { retry: true } : undefined, {
+    timeoutMs: OLLAMA_STATUS_TIMEOUT_MS,
+  }).then(
+    (status) => {
+      claudeStatus.set(status);
+      showBanner();
+    },
+    () => {},
+  );
+}
 /** Shows, updates or removes the banner: only on a PR's diffs with click-to-explain on. */
 function showBanner(): void {
   if (!features.attached || enabled.current() !== true) {
     removeStatusBanner(document);
     return;
   }
-  showStatusBanner(document, ollamaStatus.current(), {
-    platform: bannerPlatform(navigator.userAgent),
-    onRetry: () => askOllamaStatus(true),
-  });
+  const platform = bannerPlatform(navigator.userAgent);
+  if (claudeMode.current().using) {
+    showStatusBanner(document, claudeStatus.current(), {
+      platform,
+      onRetry: () => askClaudeStatus(true),
+      onUseOllama: () => sendRequest('useOllamaUntilReset', undefined),
+    });
+  } else {
+    showStatusBanner(document, ollamaStatus.current(), {
+      platform,
+      onRetry: () => askOllamaStatus(true),
+    });
+  }
   workerPort.update();
 }
 
 const prefetcher = createPrefetcher({
   // The service worker's queue puts a hover ahead of the line explained ahead.
   explain: askWorker,
-  isOn: () => hoverSetting.current(),
+  isOn: hoverOn,
   delayMs: () => hoverWait.current(),
   isEnabled: () => enabled.current() === true,
   isPaused: () => backgroundPause.paused(),
@@ -890,6 +932,8 @@ const features = new DiffPageFeatures(() => {
   selection = removeSelection;
   // Is Ollama up? The worker checks unless it knows (PR 11.6).
   void askOllamaStatus();
+  // Claude's banner, when Claude is picked (PR 12.5).
+  if (claudeMode.current().using) void askClaudeStatus();
   return () => {
     removeStatusBanner(document);
     removeClicks();

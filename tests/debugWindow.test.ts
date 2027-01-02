@@ -542,6 +542,36 @@ describe('debug window (PR 9.4)', () => {
     );
   });
 
+  it("shows a Claude request's time to the first word, which includes starting Claude Code (PR 12.5)", () => {
+    const w = setup();
+    w.port().send({
+      type: 'snapshot',
+      entries: [
+        entry('c1', T0, {
+          target: 'claude',
+          method: 'native',
+          endpoint: 'com.pr_explainer.claude_code',
+          firstTextMs: 2_400,
+          durationMs: 3_100,
+          reply: 'Retries.',
+        }),
+        entry('c2', T0 + 1_000, { reply: 'Retries.' }),
+      ],
+      running: [],
+    });
+    const factsOf = (button: HTMLButtonElement) => {
+      button.click();
+      const detail = document.getElementById(button.getAttribute('aria-controls')!)!;
+      return [...detail.querySelectorAll('dl.facts dt')].map(
+        (dt) => `${dt.textContent}: ${dt.nextElementSibling!.textContent}`,
+      );
+    };
+    const [ollama, claude] = w.all('.row-button') as HTMLButtonElement[];
+    expect(factsOf(claude!)).toContain('First word: 2.4 s');
+    expect(factsOf(claude!)).toContain('Took: 3.1 s');
+    expect(factsOf(ollama!).some((fact) => fact.startsWith('First word'))).toBe(false);
+  });
+
   it('names the model on each request, so a chat question shows the Chat model (PR 9.14)', () => {
     const w = setup();
     w.port().send({

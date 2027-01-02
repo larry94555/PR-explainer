@@ -81,18 +81,20 @@ describe('manifest.json', () => {
     expect(matchesContentScript(url)).toBe(false);
   });
 
-  it('requests only storage, the toolbar menu, the side panel, an offscreen page, the Claude Code helper, github.com, and this computer for the LLM', () => {
+  it('requests only storage, the toolbar menu, the side panel, an offscreen page, the Claude Code helper, an alarm, github.com, and this computer for the LLM', () => {
     // contextMenus: Open debug window on the toolbar button's menu (PR 9.4).
     // sidePanel: the chat in Chrome's side panel (PR 11.8).
     // offscreen: runs Chrome's built-in model for the service worker (PR 11.13).
     // nativeMessaging: talks to the Claude Code helper (PR 12.2), which is
     // registered for this extension's ID only.
+    // alarms: goes back to Claude when a usage limit resets (PR 12.5), no install warning.
     expect(manifest.permissions).toEqual([
       'storage',
       'contextMenus',
       'sidePanel',
       'offscreen',
       'nativeMessaging',
+      'alarms',
     ]);
     // Loopback only, matching the hosts settings.ts accepts for the LLM URL.
     // A match pattern with no port covers every port, so any local port works.
