@@ -123,7 +123,8 @@ describe('install and uninstall', () => {
     install(plan);
     expect(JSON.parse(readFileSync(plan.manifestPath, 'utf8'))).toEqual(plan.manifest);
     expect(readFileSync(plan.launcherPath, 'utf8')).toBe(plan.launcher);
-    expect(statSync(plan.launcherPath).mode & 0o111).toBe(0o111); // Executable.
+    // Executable. Windows keeps no Unix permission bits, so this is only checked elsewhere.
+    if (process.platform !== 'win32') expect(statSync(plan.launcherPath).mode & 0o111).toBe(0o111);
 
     expect(uninstall(plan)).toBe(true);
     expect(existsSync(plan.manifestPath)).toBe(false);
