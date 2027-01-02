@@ -194,9 +194,9 @@ const CLAUDE_LABELS: Record<string, string> = {
   opus: 'Claude Opus',
 };
 
-/** "Claude Haiku" for haiku; any other name as it is. */
-export function benchModelLabel(model: string): string {
-  return CLAUDE_LABELS[model] ?? model;
+/** "Claude Haiku" for haiku in a Claude report; any other name as it is (review on #91). */
+export function benchModelLabel(model: string, claude = false): string {
+  return (claude && CLAUDE_LABELS[model]) || model;
 }
 
 /** The model named by the last finished run, when it differs from the one asked for. */
@@ -240,17 +240,19 @@ export const LIKED_TABLE_HEADER = [
 export function formatLikedTable(
   models: readonly Pick<ModelResult, 'model' | 'rows'>[],
   ratings: readonly Rating[],
+  claude = false,
 ): string {
+  const server = claude ? 'claude' : 'local';
   const line = (cells: readonly string[]) => `| ${cells.map(cell).join(' | ')} |`;
   return [
     line(LIKED_TABLE_HEADER),
     line(LIKED_TABLE_HEADER.map((_, i) => (i === 0 ? '---' : '---:'))),
     ...models.map(({ model, rows }) =>
       line([
-        benchModelLabel(model),
+        benchModelLabel(model, claude),
         formatMs(summarize(rows.flatMap((r) => r.runs)).medianMs),
-        formatLiked(likedShare(ratings, model)),
-        ...KIND_GROUPS.map((k) => formatLiked(likedShare(ratings, model, k.kinds))),
+        formatLiked(likedShare(ratings, model, undefined, server)),
+        ...KIND_GROUPS.map((k) => formatLiked(likedShare(ratings, model, k.kinds, server))),
       ]),
     ),
   ].join('\n');
@@ -322,7 +324,7 @@ function machineLines({
 /** One dated section of docs/latency.md: the machine, the settings, and a table per model. */
 export function formatReport(report: BenchReport): string {
   const out = [
-    `## ${formatDate(report.startedAt)} · ${report.models.map((m) => benchModelLabel(m.model)).join(', ')}`,
+    `## ${formatDate(report.startedAt)} · ${report.models.map((m) => benchModelLabel(m.model, !!report.claude)).join(', ')}`,
     '',
     ...machineLines(report),
     // Claude Code takes no temperature (PR 12.2), so it is not named for Claude.
@@ -331,7 +333,7 @@ export function formatReport(report: BenchReport): string {
       `${report.runsPerSample === 1 ? 'run' : 'runs'} per sample`,
   ];
   const verdicts = goalVerdicts(
-    report.models.map((m) => ({ ...m, model: benchModelLabel(m.model) })),
+    report.models.map((m) => ({ ...m, model: benchModelLabel(m.model, !!report.claude) })),
   );
   out.push(`- **Against the ${LATENCY_GOAL_MS / 1000} s goal:** ${verdicts}`);
   if (report.ratings) {
@@ -340,12 +342,14 @@ export function formatReport(report: BenchReport): string {
       `- **Ratings:** ${list.length} from ${file}; Liked is the share given 👍, ` +
         'with the number of ratings, and – under 10',
       '',
-      formatLikedTable(report.models, list),
+      formatLikedTable(report.models, list, !!report.claude),
     );
   }
   for (const model of report.models) {
     const notes = [
-      benchModelLabel(model.model) !== model.model && benchModelLabel(model.model),
+      !!report.claude &&
+        benchModelLabel(model.model, true) !== model.model &&
+        benchModelLabel(model.model, true),
       // The window is sized to each prompt within this (PR 8.5).
       model.contextTokens !== undefined && `context up to ${model.contextTokens} tokens`,
       model.gpuShare !== undefined && `ran on ${formatGpuShare(model.gpuShare)}`,

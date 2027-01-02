@@ -764,6 +764,8 @@ export function ratingOf(
     kind,
     length: explanation.what.length + explanation.why.length + explanation.concerns.length,
     elapsedMs: Math.round(cached ? cached.elapsedMs : elapsedMs),
+    // Where it came from, so a local model named like a Claude one keeps its own ratings (review on #91).
+    server: result.sentTo === 'anthropic' ? 'claude' : 'local',
     ...(result.key && { key: result.key }),
     ...(cached && { cached: true }),
   };

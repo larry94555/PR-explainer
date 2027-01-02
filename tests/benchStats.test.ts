@@ -1501,15 +1501,28 @@ describe('Claude in the report (PR 12.6)', () => {
       ...[...Array(10)].map((_, i) => rating(i, 'claude-haiku-5-5', i < 9)),
       rating(20, 'claude-opus-5-6', true),
       rating(21, 'qwen2.5-coder:7b', true),
+      // A local model named haiku (review on #91): one rated now, one from an older export.
+      { ...rating(22, 'haiku', false), server: 'local' as const },
+      rating(23, 'haiku', false),
+      { ...rating(24, 'haiku', true), server: 'claude' as const },
     ];
     const text = formatReport({ ...claudeReport, ratings: { file: 'r.json', list } });
-    expect(text).toContain('| Claude Haiku | 2.6 s | 90% (10) | 90% (10) | – | – |');
+    expect(text).toContain('| Claude Haiku | 2.6 s | 91% (11) | 91% (11) | – | – |');
     expect(text).toContain('| Claude Opus | 8.8 s | – (1) | – (1) | – | – |');
+    // In an Ollama report, the local haiku gets its own ratings and none of Claude's.
+    const local = formatLikedTable(
+      [{ model: 'haiku', rows: [{ sample: 's', runs: [ok(900)] }] }],
+      list,
+    );
+    expect(local).toContain('| haiku | 900 ms | – (2) |');
   });
 
   it('keeps an Ollama model as it is', () => {
     expect(benchModelLabel('qwen2.5-coder:7b')).toBe('qwen2.5-coder:7b');
-    expect(benchModelLabel('sonnet')).toBe('Claude Sonnet');
+    expect(benchModelLabel('sonnet', true)).toBe('Claude Sonnet');
+    // A local model named like a Claude alias keeps its name outside a Claude report (review on #91).
+    expect(benchModelLabel('sonnet')).toBe('sonnet');
+    expect(formatReport({ ...claudeReport, claude: undefined })).toContain('### haiku (context');
     expect(
       answeredBy({
         model: 'qwen2.5-coder:7b',

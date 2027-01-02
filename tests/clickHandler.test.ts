@@ -1376,6 +1376,7 @@ describe('rating an answer (PR 11.11)', () => {
       kind: 'click',
       length: LENGTH,
       elapsedMs: expect.any(Number),
+      server: 'local',
       key: KEY,
       ratedAt: expect.any(Number),
     });
@@ -1418,7 +1419,14 @@ describe('ratingOf', () => {
       kind: 'click',
       length: 'Marks 2.4 as done.It merged.None found.'.length,
       elapsedMs: 1835,
+      server: 'local',
     });
+  });
+
+  it('says an answer sent to Anthropic came from Claude (PR 12.6, review on #91)', () => {
+    expect(
+      ratingOf({ ...done, model: 'claude-haiku-5-5', sentTo: 'anthropic' }, 1, 'id'),
+    ).toMatchObject({ model: 'claude-haiku-5-5', server: 'claude' });
   });
 
   it('takes the kind and the first time from a cached answer', () => {

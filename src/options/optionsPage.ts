@@ -586,7 +586,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   }
 
   function likedCell(model: string): HTMLTableCellElement {
-    const liked = modelLiked(ratings, model);
+    const liked = modelLiked(ratings, model, resultsClaude ? 'claude' : 'local');
     const td = cell(doc, formatLiked(liked.all), 'liked');
     const { liked: up, total } = liked.all;
     td.title =
@@ -707,6 +707,9 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   }
 
   let speedRun: AbortController | null = null;
+  // Whether the running test is Claude's (PR 12.6): a change of Model server
+  // to or from Claude abandons it (review on #91).
+  let speedRunClaude = false;
   let lastResults: SpeedResult[] = [];
 
   // The fastest is only marked once every model has been timed, not while the
@@ -723,7 +726,11 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     resultsFinal = final;
     resultsClaude = claude;
     const pick = final ? fastestUnderGoal(results) : undefined;
-    const inUse = claude ? claudeModelSelect.value : modelSelect.value;
+    // With Claude, In use only when the saved settings explain with Claude
+    // and this model; picked as Claude's model but not saved as the server,
+    // the row says so (review on #91).
+    const inUse = claude ? lastSaved.claudeModel : modelSelect.value;
+    const claudeActive = lastSaved.modelServer === 'claude';
     const seconds = (ms: number | undefined) =>
       ms === undefined ? '–' : `${(ms / 1000).toFixed(1)} s`;
     const rows = rankResults(results).map((result) => {
@@ -757,7 +764,10 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
         }
         const action = doc.createElement('td');
         if (result.model === inUse) {
-          action.textContent = 'In use';
+          action.textContent = !claude || claudeActive ? 'In use' : "Claude's model";
+          if (claude && !claudeActive) {
+            action.title = 'Explanations use this once Model server on Claude is saved.';
+          }
         } else {
           const use = doc.createElement('button');
           use.type = 'button';
@@ -785,16 +795,30 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   // so other unsaved changes stay unsaved. Claude has nothing to load.
   async function useClaudeModel(model: ClaudeModel): Promise<void> {
     const label = claudeModelLabel(model);
+    let saved: Settings;
     try {
-      await deps.saveSettings({ claudeModel: model });
+      saved = await deps.saveSettings({ claudeModel: model });
     } catch (error) {
       speedStatus.textContent = `Could not switch to ${label}: ${errorMessage(error)}`;
       return;
     }
+    afterPartialSave(saved);
     claudeModelSelect.value = model;
     showClaudeAbout();
-    speedStatus.textContent = `Now explaining with ${label}. Saved.`;
+    // Only Claude's model was saved: say whether explanations use it yet (review on #91).
+    speedStatus.textContent =
+      saved.modelServer === 'claude'
+        ? `Now explaining with ${label}. Saved.`
+        : `Saved ${label} as Claude's model. Explanations still use ${serverName(saved.modelServer)} until you save Model server as Claude.`;
     showResults(lastResults);
+  }
+
+  // After Use this model saved one field (review on #91): that is the saved
+  // baseline now, and the form's other changes stay unsaved.
+  function afterPartialSave(saved: Settings): void {
+    lastSaved = saved;
+    if (formMatchesSaved()) showSaveStatus(SAVED_TEXT);
+    else showSaveStatus(UNSAVED_TEXT, true);
   }
 
   // Saves only the model, so other unsaved changes in the form stay unsaved,
@@ -811,8 +835,12 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     if (![...modelSelect.options].some((o) => o.value === model)) {
       modelSelect.append(new Option(model, model));
     }
+    afterPartialSave(saved);
     modelSelect.value = model;
-    speedStatus.textContent = `Now using ${model}. Saved.`;
+    speedStatus.textContent =
+      saved.modelServer === 'ollama'
+        ? `Now using ${model}. Saved.`
+        : `Saved ${model} as the Ollama model. Explanations still use ${serverName(saved.modelServer)} until you save Model server as Ollama.`;
     showResults(lastResults);
     showMeasurements();
     if (saved.keepAliveMinutes > 0) {
@@ -885,6 +913,9 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     }
     const run = new AbortController();
     speedRun = run;
+    speedRunClaude = false;
+    // Only the run still shown may write to the page (review on #91).
+    const shown = () => speedRun === run;
     // Ratings given since the page opened count too.
     void loadRatings().then(() => showResults(lastResults));
     speedButton.disabled = true;
@@ -898,6 +929,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       try {
         models = speedTestModels(await client.listModels({ signal: run.signal }));
       } catch (error) {
+        if (!shown()) return;
         if (run.signal.aborted) {
           speedStatus.textContent = 'Stopped.';
         } else {
@@ -905,6 +937,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
         }
         return;
       }
+      if (!shown()) return;
       if (models.length === 0) {
         speedStatus.replaceChildren(
           ...withCode(
@@ -925,12 +958,14 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
         signal: run.signal,
         now,
         onProgress: (sofar, next) => {
+          if (!shown()) return;
           showResults(sofar, false);
           if (next && !run.signal.aborted) {
             speedStatus.textContent = `Timing ${next} (${sofar.length + 1} of ${models.length})…`;
           }
         },
       });
+      if (!shown()) return;
       showResults(results, !run.signal.aborted);
       speedStatus.replaceChildren(
         ...withCode(
@@ -939,12 +974,17 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
         ),
       );
     } finally {
-      speedRun = null;
-      speedButton.disabled = false;
-      measureButton.disabled = false;
-      stopButton.hidden = true;
+      if (shown()) endSpeedRun();
     }
     await checkGpu();
+  }
+
+  // The Speed test's buttons back as they were, with no test running.
+  function endSpeedRun(): void {
+    speedRun = null;
+    speedButton.disabled = false;
+    measureButton.disabled = false;
+    stopButton.hidden = true;
   }
 
   // With Claude (PR 12.6): one short explanation on each of Haiku, Sonnet and
@@ -959,6 +999,8 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     }
     const run = new AbortController();
     speedRun = run;
+    speedRunClaude = true;
+    const shown = () => speedRun === run;
     void loadRatings().then(() => showResults(lastResults));
     speedButton.disabled = true;
     stopButton.hidden = false;
@@ -976,18 +1018,18 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
         signal: run.signal,
         now,
         onProgress: (sofar, next) => {
+          if (!shown()) return;
           showResults(sofar, false, true);
           if (next && !run.signal.aborted) {
             speedStatus.textContent = `Timing ${claudeModelLabel(next)} (${sofar.length + 1} of ${models.length})…`;
           }
         },
       });
+      if (!shown()) return;
       showResults(results, !run.signal.aborted, true);
       speedStatus.textContent = claudeSummary(results, run.signal.aborted);
     } finally {
-      speedRun = null;
-      speedButton.disabled = false;
-      stopButton.hidden = true;
+      if (shown()) endSpeedRun();
     }
   }
 
@@ -1180,10 +1222,22 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   }
   function followServer(): Promise<void> {
     const server = serverSelect.value as Settings['modelServer'];
-    // The Speed test's results and warning are one server's (PR 12.6).
+    // The Speed test's results and warning are one server's (PR 12.6). A
+    // test still running for the other one is stopped, so no more of its
+    // requests are sent, and whatever it answers late is not shown (review
+    // on #91).
     speedClaudeNotice.hidden = true;
-    if (!speedRun && resultsClaude !== (server === 'claude') && lastResults.length > 0) {
-      showResults([], false, server === 'claude');
+    const claudeNow = server === 'claude';
+    if (speedRun && speedRunClaude !== claudeNow) {
+      speedRun.abort();
+      endSpeedRun();
+    }
+    if (
+      !speedRun &&
+      resultsClaude !== claudeNow &&
+      (lastResults.length > 0 || speedStatus.textContent)
+    ) {
+      showResults([], false, claudeNow);
       speedStatus.textContent = '';
     }
     for (const part of doc.querySelectorAll<HTMLElement>('[data-ollama-only]')) {
@@ -1690,6 +1744,11 @@ export function chatModelNoteText(model: string, chatModel: string): string {
  * What to install when no model met the goal (PR 9.9): a small coding model by
  * name, with the command to get it, unless it was already timed.
  */
+/** The Model server's name as the page shows it. */
+function serverName(server: Settings['modelServer']): string {
+  return server === 'claude' ? 'Claude' : server === 'chrome' ? 'Chrome built-in' : 'Ollama';
+}
+
 export function smallModelSuggestion(results: readonly SpeedResult[]): string {
   const timed = (name: string) => results.some((r) => isSameModel(r.model, name));
   if (!timed(SMALL_CODING_MODEL)) {

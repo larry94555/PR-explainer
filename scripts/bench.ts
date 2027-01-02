@@ -347,7 +347,7 @@ async function timeSamples(
     for (const sample of samples) {
       const row = { sample: sample.name, runs: [] as ModelResult['rows'][number]['runs'] };
       for (let i = 1; i <= runs; i++) {
-        process.stdout.write(`  ${benchModelLabel(model)} · ${sample.name} · run ${i}/${runs} … `);
+        process.stdout.write(`  ${model} · ${sample.name} · run ${i}/${runs} … `);
         const outcome = await explainer.explain(sample, model);
         row.runs.push(outcome);
         console.log(
@@ -409,7 +409,7 @@ async function benchClaude(
   const samples = loadSamples();
   const requests = samples.length * args.runs * args.models.length;
   console.log(
-    `Benchmarking ${args.models.map(benchModelLabel).join(', ')} through Claude Code` +
+    `Benchmarking ${args.models.map((m) => benchModelLabel(m, true)).join(', ')} through Claude Code` +
       `${status?.version ? ` ${status.version}` : ''}: ${samples.length} samples × ${args.runs} ` +
       `${args.runs === 1 ? 'run' : 'runs'}. This sends ${requests} requests to Anthropic, which ` +
       "count against your plan's usage limits.",

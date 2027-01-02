@@ -1,6 +1,6 @@
 # PR Explainer: Features
 
-PR Explainer is a Chrome extension that explains code in GitHub pull requests and lets you chat about it. By default all inference runs on a local LLM installed on your laptop, so code never leaves your machine. You can choose to use Claude through your own Claude subscription instead (planned, Milestone 12), and the extension says clearly when it does.
+PR Explainer is a Chrome extension that explains code in GitHub pull requests and lets you chat about it. By default all inference runs on a local LLM installed on your laptop, so code never leaves your machine. You can choose to use Claude through your own Claude subscription instead (Milestone 12), and the extension says clearly when it does.
 
 ## 1. Click-to-explain popup
 Open a pull request on github.com, go to the **Files changed** tab, and click any line of code. A popup anchored next to that line explains it in three sections:
@@ -43,17 +43,17 @@ A toolbar button turns click-to-explain on or off, so normal GitHub clicking (co
 ## 12. Keyboard and screen reader support
 Press **Ctrl+Shift+E** (changeable on Chrome's shortcuts page, for example back to **Alt+E**), or right-click and choose **Explain with PR Explainer**, to explain the diff line that has keyboard focus (or holds the text cursor), or the selected block of lines. Focus moves into the popup when it opens and returns to the code when it closes, **Esc** closes the popup and the chat, and both are labelled for screen readers. The popup, chat, and selection button follow GitHub's light or dark theme.
 
-## 13. Answers ready before you click (planned, Milestone 10)
+## 13. Answers ready before you click (Milestone 10)
 An optional **Explain ahead** setting, off by default, explains changed lines in the background so a click is answered at once from the cache. **Lines on screen** explains the changed lines you can see; **Whole PR** works through every changed line in the PR, one diff hunk per request, starting with the code on screen and under the pointer. Only one background request runs at a time by default, since on a CPU parallel requests share the same cores, and your own click always goes first: background work for other lines is cancelled and picked up again after. A per-PR limit bounds battery and fan use, work pauses while the tab is hidden, and a new commit that changes the code is explained again. The toolbar badge shows how much of the PR is done. Prefetching hides the model's time rather than cutting it: a line it has not reached yet is answered as fast as a normal click.
 
-## 14. Kind to the laptop (planned, Milestone 11)
+## 14. Kind to the laptop (Milestone 11)
 Background work (hover, Explain ahead, whole-PR prefetch) pauses while the laptop runs on battery, unless you choose otherwise, and the toolbar badge says so (PR 11.3). It skips lockfiles, minified bundles, snapshots and files the repository marks as generated or vendored, so the model's time goes to code people read; you can still click those lines (PR 11.4). A long prefetch carries on even when Chrome stops and restarts the extension's service worker (PR 11.5). The settings page explains Ollama server settings that can make it faster, such as flash attention, and measures the difference before and after (PR 11.7).
 
 ## 15. Copy, pin and rate answers (Milestone 11)
 **Copy** puts an answer on the clipboard as Markdown, ready for a review comment, and **Pin** keeps up to three popups open and movable while you click elsewhere, so answers can be compared (PR 11.10). 👍 and 👎 on each answer keep a private, local record of quality (the model, the kind of answer, its length and time, never the code or the answer), with **Regenerate** offered after 👎 and **Clear ratings** on the settings page (PR 11.11), and the Speed test shows how often each model's answers were liked next to its speed, overall and for one line, a whole hunk and the chat, with **Export ratings** saving them for `npm run bench -- --ratings <file>` to add to `docs/latency.md` (PRs 11.11 and 11.12).
 
-## 16. Chrome's built-in model as a fallback (planned, PR 11.13)
+## 16. Chrome's built-in model as a fallback (PR 11.13)
 On machines that support it, Chrome's own on-device model can be used instead of Ollama, so the extension works before Ollama is installed. Code still stays on the laptop.
 
-## 17. Claude through your subscription (planned, Milestone 12)
+## 17. Claude through your subscription (Milestone 12)
 **Model server** gets a third choice, **Claude (your subscription)**, next to Ollama and Chrome built-in, with **Claude Opus**, **Claude Sonnet** or **Claude Haiku** for explanations and, separately, for the chat (Haiku and Sonnet by default). The extension never holds your Claude sign-in: a small helper, installed once with `npm run helper:install`, runs your own Claude Code (`claude -p`, signed in with `claude auth login`) with no tools, files or MCP servers, and Chrome's native messaging carries each request to it. Before the first request, the settings page says that the code you click, the code around it and the PR's title and description will be sent to Anthropic, including from private repositories, and every answer from Claude is labelled **sent to Anthropic**. Each request counts against your plan's usage limits, so Explain on hover and Explain ahead are off for Claude unless you turn them on, and a banner says when the limit is reached and when it resets. The Speed test times Haiku, Sonnet and Opus to the first word and to the whole answer (after saying it sends three requests), with each one's **Liked** share from ratings named by the Claude model, and `npm run bench -- --server claude` adds the three to `docs/latency.md` beside the Ollama models (PR 12.6).

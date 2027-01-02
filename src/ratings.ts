@@ -5,7 +5,9 @@
 // formatLiked below), and Export ratings saves them as a file that
 // `npm run bench -- --ratings <file>` reads.
 //
-// A rating says which model wrote the answer, what kind of answer it was
+// A rating says which model wrote the answer and whether it came from
+// Claude or this computer (PR 12.6, so a local model named like a Claude
+// alias keeps its own ratings), what kind of answer it was
 // (src/explain's click, hover, ahead or whole hunk; chat is kept for the
 // chat panel), how long the answer was and how long the model took, and the
 // answer's cache key. It never holds the code or the answer itself: `toRating`
@@ -24,6 +26,9 @@ export const ANSWER_KINDS: readonly AnswerKind[] = ['click', 'hover', 'ahead', '
 
 export type RatingValue = 'up' | 'down';
 
+/** Where a rated answer came from: Claude, or a model on this computer. */
+export type RatingServer = 'claude' | 'local';
+
 /** One saved rating. No code, no answer text. */
 export interface Rating {
   /** The answer's own id, so rating it again replaces this rating. */
@@ -39,6 +44,12 @@ export interface Rating {
   length: number;
   /** How long the model took to write it, in milliseconds. */
   elapsedMs: number;
+  /**
+   * Where the answer came from (PR 12.6, review on #91): `claude` when it
+   * was sent to Anthropic, `local` for Ollama or Chrome's built-in model.
+   * Left out on ratings saved before, which are matched by name alone.
+   */
+  server?: RatingServer;
   /** The answer's cache key (a SHA-256 hash), when it has one. */
   key?: string;
   /** True when the answer shown came from the cache. */
@@ -82,6 +93,7 @@ export function toRating(value: unknown): Rating | null {
     kind: v.kind as AnswerKind,
     length: Math.round(v.length),
     elapsedMs: Math.round(v.elapsedMs),
+    ...((v.server === 'claude' || v.server === 'local') && { server: v.server }),
     ...(typeof v.key === 'string' && /^[0-9a-f]{1,128}$/.test(v.key) && { key: v.key }),
     ...(v.cached === true && { cached: true }),
     ratedAt: v.ratedAt,
@@ -166,42 +178,66 @@ export const KIND_GROUPS: readonly { label: string; kinds: readonly AnswerKind[]
  * given without a tag, so "llama3" and "llama3:latest" are one model. (The
  * same rule as isSameModel in src/llm/types.ts, kept here so `npm run bench`
  * can load this file on its own.)
- *
- * A Claude alias is also the same model as each version Claude Code answered
- * with (PR 12.6): a rating names the model that wrote the answer, such as
- * "claude-haiku-5-5", and the Speed test and the bench name it "haiku", so
- * "haiku" takes in every Claude Haiku. Two full names stay apart, so Haiku
- * 5.5's ratings are not mixed with an older Haiku's.
  */
 export function sameModel(a: string, b: string): boolean {
-  return (
-    a === b ||
-    a === `${b}:latest` ||
-    b === `${a}:latest` ||
-    isClaudeVersionOf(a, b) ||
-    isClaudeVersionOf(b, a)
-  );
+  return a === b || a === `${b}:latest` || b === `${a}:latest`;
 }
 
 /** The aliases Claude Code takes (src/llm/claudeCodeClient.ts CLAUDE_MODELS). */
 const CLAUDE_ALIASES = ['opus', 'sonnet', 'haiku'];
 
-// Whether `name` is a version of the Claude alias `alias`: "claude-haiku-5-5"
-// or "claude-haiku-4-5-20251001" for "haiku", but not "claude-haikus".
-function isClaudeVersionOf(name: string, alias: string): boolean {
+/**
+ * Whether `name` is a full Claude model name for the alias `alias`:
+ * "claude-haiku-5-5" or "claude-haiku-4-5-20251001" for "haiku", not
+ * "claude-haikus" (PR 12.6).
+ */
+export function isClaudeVersionOf(name: string, alias: string): boolean {
   return CLAUDE_ALIASES.includes(alias) && new RegExp(`^claude-${alias}(-|$)`, 'i').test(name);
 }
 
-/** The share of 👍 among `model`'s ratings, of the given kinds or of every kind. */
+/**
+ * Whether `rating` counts for `model` on `server` (PR 12.6, review on #91).
+ *
+ * For Claude, `model` is an alias (haiku) and takes in every version Claude
+ * Code answered with: a rating names the model that wrote the answer, such
+ * as "claude-haiku-5-5", or the alias when the answer was cut off before
+ * Claude Code said. Only ratings of Claude answers count. A rating saved
+ * before ratings said where the answer came from counts only when its name
+ * is a full Claude name, which no local model is given; a bare "haiku" from
+ * then could be a local model, so it is left out.
+ *
+ * For a local model, ratings of Claude answers never count, and the rest go
+ * by name, as before.
+ */
+export function ratingCounts(
+  rating: Pick<Rating, 'model' | 'server'>,
+  model: string,
+  server: RatingServer = 'local',
+): boolean {
+  if (server === 'claude') {
+    if (rating.server === 'local') return false;
+    if (rating.server === 'claude') {
+      return sameModel(rating.model, model) || isClaudeVersionOf(rating.model, model);
+    }
+    return isClaudeVersionOf(rating.model, model);
+  }
+  return rating.server !== 'claude' && sameModel(rating.model, model);
+}
+
+/**
+ * The share of 👍 among `model`'s ratings on `server` (local by default), of
+ * the given kinds or of every kind.
+ */
 export function likedShare(
   ratings: readonly Rating[],
   model: string,
   kinds?: readonly AnswerKind[],
+  server?: RatingServer,
 ): LikedShare {
   let liked = 0;
   let total = 0;
   for (const r of ratings) {
-    if (!sameModel(r.model, model) || (kinds && !kinds.includes(r.kind))) continue;
+    if (!ratingCounts(r, model, server) || (kinds && !kinds.includes(r.kind))) continue;
     total++;
     if (r.rating === 'up') liked++;
   }
@@ -214,12 +250,16 @@ export interface ModelLiked {
   byKind: { label: string; share: LikedShare }[];
 }
 
-export function modelLiked(ratings: readonly Rating[], model: string): ModelLiked {
+export function modelLiked(
+  ratings: readonly Rating[],
+  model: string,
+  server?: RatingServer,
+): ModelLiked {
   return {
-    all: likedShare(ratings, model),
+    all: likedShare(ratings, model, undefined, server),
     byKind: KIND_GROUPS.map(({ label, kinds }) => ({
       label,
-      share: likedShare(ratings, model, kinds),
+      share: likedShare(ratings, model, kinds, server),
     })).filter((k) => k.share.total > 0),
   };
 }
