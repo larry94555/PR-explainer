@@ -127,6 +127,14 @@ export interface ClaudePage {
   consent(): Promise<boolean>;
   /** Keeps this computer's Use Claude. */
   accept(): Promise<void>;
+  /**
+   * Whether background work for Claude was accepted on this computer (PR
+   * 12.5): the question asked when Explain on hover or Explain ahead is
+   * first turned on for Claude. Left out: never accepted.
+   */
+  backgroundConsent?(): Promise<boolean>;
+  /** Keeps this computer's yes to that question (PR 12.5). */
+  acceptBackground?(): Promise<void>;
   /** Claude Code's state from the helper's `status`; sends no prompt. */
   status(): Promise<StatusReply>;
   /** The client Test connection asks. */
@@ -204,6 +212,13 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   const claudeCheckButton = el<HTMLButtonElement>(doc, 'claude-check');
   const claudeModelSelect = el<HTMLSelectElement>(doc, 'claudeModel');
   const claudeChatModelSelect = el<HTMLSelectElement>(doc, 'claudeChatModel');
+  // Claude's own Context size, Explain on hover and Explain ahead (PR 12.5).
+  const claudeContextInput = el<HTMLInputElement>(doc, 'claudeContextTokens');
+  const claudeHoverInput = el<HTMLInputElement>(doc, 'claudeExplainOnHover');
+  const claudeAheadSelect = el<HTMLSelectElement>(doc, 'claudeExplainAhead');
+  const claudeBackgroundNotice = el(doc, 'claude-background-notice');
+  const claudeBackgroundAccept = el<HTMLButtonElement>(doc, 'claude-background-accept');
+  const claudeBackgroundCancel = el<HTMLButtonElement>(doc, 'claude-background-cancel');
   const urlInput = el<HTMLInputElement>(doc, 'llmUrl');
   const modelSelect = el<HTMLSelectElement>(doc, 'model');
   const chatModelSelect = el<HTMLSelectElement>(doc, 'chatModel');
@@ -260,6 +275,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     claudeModelSelect.value = settings.claudeModel;
     claudeChatModelSelect.value = settings.claudeChatModel;
     showClaudeAbout();
+    fillClaudeBackground(settings);
     chatPlaceSelect.value = settings.chatOpensIn;
     temperatureInput.value = String(settings.temperature);
     temperatureValue.textContent = String(settings.temperature);
@@ -294,6 +310,11 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       chatModel: chatModelSelect.value,
       claudeModel: claudeModelSelect.value as ClaudeModel,
       claudeChatModel: claudeChatModelSelect.value as ClaudeModel,
+      claudeExplainOnHover: claudeHoverInput.checked,
+      claudeExplainAhead: claudeAheadSelect.value as Settings['claudeExplainAhead'],
+      // An empty box means 32000 (CLAUDE_CONTEXT_TOKENS).
+      claudeContextTokens:
+        claudeContextInput.value.trim() === '' ? 0 : Number(claudeContextInput.value.trim()),
       chatOpensIn: chatPlaceSelect.value as Settings['chatOpensIn'],
       temperature: Number(temperatureInput.value),
       // An empty box becomes NaN so validation reports it instead of using 0.
@@ -443,6 +464,11 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       showSaveStatus('Not saved. Press Use Claude to send code to Claude, or Cancel.', true);
       return;
     }
+    // Background work for Claude waits for its question (PR 12.5).
+    if (!claudeBackgroundNotice.hidden) {
+      showSaveStatus('Not saved. Press Turn on or Keep off first.', true);
+      return;
+    }
     showSaveStatus('');
     setSaving(true);
     const editsBefore = edits;
@@ -458,6 +484,8 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       lastSaved = saved;
       urlInput.value = saved.llmUrl;
       contextInput.value = saved.contextTokens > 0 ? String(saved.contextTokens) : '';
+      claudeContextInput.value =
+        saved.claudeContextTokens > 0 ? String(saved.claudeContextTokens) : '';
       // With Claude, the hidden Ollama fields were not saved: show the saved ones again.
       if (saved.modelServer === 'claude') fillOllamaFields(saved);
       showSaveStatus(SAVED_TEXT);
@@ -1037,11 +1065,10 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     for (const part of doc.querySelectorAll<HTMLElement>('[data-claude-only]')) {
       part.hidden = server !== 'claude';
     }
-    // With Claude only clicks send code (review on #88): the hover and
-    // Explain ahead settings stay as saved for Ollama, but cannot be changed here.
-    hoverInput.disabled = server === 'claude';
-    aheadSelect.disabled = server === 'claude';
+    // With Claude, Explain on hover and Explain ahead are Claude's own
+    // (PR 12.5); Ollama's stay as saved, hidden.
     if (server !== 'claude') {
+      cancelBackgroundQuestion();
       claudeCheck++;
       claudeNotice.hidden = true;
       claudePanel.hidden = true;
@@ -1064,6 +1091,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       }
       claudeNotice.hidden = true;
       previousServer = server;
+      askForSyncedBackground();
       return checkClaude();
     }
     return Promise.all([checkBuiltIn(), refreshModels()]).then(() => {});
@@ -1102,8 +1130,105 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     contextInput.value = saved.contextTokens > 0 ? String(saved.contextTokens) : '';
     keepAliveInput.value = String(saved.keepAliveMinutes);
     thinkInput.checked = saved.letModelThink;
+    hoverInput.checked = saved.explainOnHover;
+    aheadSelect.value = saved.explainAhead;
     showIssues([]);
   }
+
+  // --- Explain on hover and Explain ahead for Claude (PR 12.5) ---
+
+  // Whether this computer said yes to background work for Claude.
+  let backgroundAccepted = false;
+  // The changes the open question is about, each with its undo: Keep off
+  // undoes them all, so no opt-in the user did not accept is saved (review on #90).
+  let asking: (() => void)[] | undefined;
+
+  function fillClaudeBackground(settings: Settings): void {
+    claudeHoverInput.checked = settings.claudeExplainOnHover;
+    claudeAheadSelect.value = settings.claudeExplainAhead;
+    claudeAheadSelect.dataset.previous = settings.claudeExplainAhead;
+    claudeContextInput.value =
+      settings.claudeContextTokens > 0 ? String(settings.claudeContextTokens) : '';
+  }
+
+  /** Turning one on for Claude asks once on this computer, then remembers the yes. */
+  function askBackground(undo: () => void): void {
+    if (backgroundAccepted) return;
+    asking = [...(asking ?? []), undo];
+    claudeBackgroundNotice.hidden = false;
+    claudeBackgroundCancel.focus();
+  }
+
+  /**
+   * Claude's hover or Explain ahead is on (synced from another computer)
+   * but this computer never said yes (review on #90): the service worker
+   * treats them as off, so the page asks now, and Keep off turns them off.
+   */
+  function askForSyncedBackground(): void {
+    if (backgroundAccepted || asking) return;
+    const hoverOn = claudeHoverInput.checked;
+    const aheadOn = claudeAheadSelect.value !== 'off';
+    if (hoverOn) {
+      askBackground(() => {
+        claudeHoverInput.checked = false;
+      });
+    }
+    if (aheadOn) {
+      askBackground(() => {
+        claudeAheadSelect.value = 'off';
+        claudeAheadSelect.dataset.previous = 'off';
+      });
+    }
+  }
+
+  async function acceptBackground(): Promise<void> {
+    if (!asking) return;
+    claudeBackgroundAccept.disabled = true;
+    try {
+      await deps.claude.acceptBackground?.();
+      backgroundAccepted = true;
+      asking = undefined;
+      claudeBackgroundNotice.hidden = true;
+      // The change itself is saved with Save, like any other.
+      markUnsaved();
+    } catch (error) {
+      showSaveStatus(`Not turned on: ${errorMessage(error)}`, true);
+    } finally {
+      claudeBackgroundAccept.disabled = false;
+    }
+  }
+
+  /** Keep off: the control goes back to what it was. */
+  function cancelBackgroundQuestion(): void {
+    if (!asking) return;
+    // Latest first, so each goes back to what it was before the question.
+    for (const undo of asking.reverse()) undo();
+    asking = undefined;
+    claudeBackgroundNotice.hidden = true;
+    if (formMatchesSaved()) showSaveStatus('');
+    else showSaveStatus(UNSAVED_TEXT, true);
+  }
+
+  claudeHoverInput.addEventListener('change', () => {
+    if (claudeHoverInput.checked) {
+      askBackground(() => {
+        claudeHoverInput.checked = false;
+      });
+    }
+  });
+  claudeAheadSelect.addEventListener('change', () => {
+    const previous = (claudeAheadSelect.dataset.previous ?? 'off') as Settings['explainAhead'];
+    const next = claudeAheadSelect.value;
+    claudeAheadSelect.dataset.previous = next;
+    if (next !== 'off' && previous === 'off') {
+      askBackground(() => {
+        claudeAheadSelect.value = previous;
+        claudeAheadSelect.dataset.previous = previous;
+      });
+    }
+  });
+  claudeBackgroundAccept.addEventListener('click', () => void acceptBackground());
+  claudeBackgroundCancel.addEventListener('click', cancelBackgroundQuestion);
 
   function formMatchesSaved(): boolean {
     const shown = applicable(readForm());
@@ -1267,6 +1392,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   fillForm(settings);
   lastSaved = settings;
   claudeAccepted = await deps.claude.consent().catch(() => false);
+  backgroundAccepted = (await deps.claude.backgroundConsent?.().catch(() => false)) === true;
   await followServer();
   try {
     measurements = await deps.loadMeasurements();
@@ -1305,6 +1431,9 @@ export const OLLAMA_ONLY_FIELDS: readonly SettingsField[] = [
   'contextTokens',
   'keepAliveMinutes',
   'letModelThink',
+  // Claude has its own (PR 12.5): Ollama's stay as saved.
+  'explainOnHover',
+  'explainAhead',
 ];
 
 /** The line about each Claude model under Model and Chat model (PR 12.3). */

@@ -720,6 +720,12 @@ export function createDebugWindow(root: HTMLElement, deps: DebugWindowDeps): Deb
         ...(trip.model ? ([['Model', trip.model]] as [string, string][]) : []),
         ['Started', formatClock(row.entry.at)],
         ['Took', row.running ? 'still running' : formatMs(trip.durationMs)],
+        // A Claude request's wait for its first word, starting Claude Code included (PR 12.5).
+        ...(trip.firstTextMs !== undefined
+          ? ([['First word', formatMs(trip.firstTextMs)]] as [string, string][])
+          : trip.target === 'claude' && row.running
+            ? ([['First word', 'not yet']] as [string, string][])
+            : []),
         [
           'Status',
           row.running

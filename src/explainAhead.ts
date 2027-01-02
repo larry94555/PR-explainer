@@ -552,7 +552,12 @@ export function createExplainAhead(deps: ExplainAheadDeps): ExplainAhead {
     const group = [line];
     for (const other of queue) {
       if (group.length >= room) break;
-      if (other.hunk?.id === id && !done.has(other.key)) group.push(other);
+      // Only lines as near the screen as `line` (review on #90): the request
+      // goes with `line`'s priority, which must hold for every line in it, so
+      // Lines on screen with Claude never sends Whole PR's off-screen lines.
+      if (other.hunk?.id === id && !done.has(other.key) && other.priority === line.priority) {
+        group.push(other);
+      }
     }
     queue = queue.filter((other) => !group.includes(other));
     return group;

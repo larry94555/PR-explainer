@@ -36,6 +36,9 @@ const SAVED: Settings = {
   chatModel: '',
   claudeModel: 'haiku',
   claudeChatModel: 'sonnet',
+  claudeExplainOnHover: false,
+  claudeExplainAhead: 'off',
+  claudeContextTokens: 0,
   chatOpensIn: 'page',
   temperature: 0.4,
   maxResponseTokens: 512,
@@ -94,6 +97,7 @@ function fakeDeps(
 ) {
   let stored = { ...saved };
   let consent = consented;
+  let backgroundConsent = false;
   let measured = [...kept];
   const deps = {
     getSettings: vi.fn(async () => ({ ...stored })),
@@ -119,6 +123,10 @@ function fakeDeps(
       consent: vi.fn<OptionsPageDeps['claude']['consent']>(async () => consent),
       accept: vi.fn<OptionsPageDeps['claude']['accept']>(async () => {
         consent = true;
+      }),
+      backgroundConsent: vi.fn(async () => backgroundConsent),
+      acceptBackground: vi.fn(async () => {
+        backgroundConsent = true;
       }),
       status: vi.fn<OptionsPageDeps['claude']['status']>(async () => READY),
       client: vi.fn<OptionsPageDeps['claude']['client']>(() => claudeClient),
@@ -916,6 +924,9 @@ describe('options page', () => {
       chatModel: '',
       claudeModel: 'haiku',
       claudeChatModel: 'sonnet',
+      claudeExplainOnHover: false,
+      claudeExplainAhead: 'off',
+      claudeContextTokens: 0,
       chatOpensIn: 'page',
       temperature: 1.5,
       maxResponseTokens: 2048,
@@ -2150,11 +2161,12 @@ describe('options page Claude (PR 12.3)', () => {
     await initOptionsPage(document, accepted());
     expect(shown('[data-ollama-only]').every((s) => !s)).toBe(true);
     expect(shown('[data-claude-only]').every(Boolean)).toBe(true);
-    for (const id of ['llmUrl', 'keepAliveMinutes', 'speed-test', 'measure']) {
+    // Explain on hover and Explain ahead are Ollama's; Claude has its own (PR 12.5).
+    for (const id of ['llmUrl', 'keepAliveMinutes', 'speed-test', 'measure', 'explainOnHover']) {
       expect($(id).closest('[data-ollama-only]')).not.toBeNull();
     }
-    // Explain on hover, Max response length and Save stay.
-    for (const id of ['explainOnHover', 'maxResponseTokens', 'save']) {
+    // Hover wait, Max response length and Save stay.
+    for (const id of ['hoverWaitMs', 'maxResponseTokens', 'save']) {
       expect($(id).closest('[data-ollama-only]')).toBeNull();
     }
 
@@ -2293,20 +2305,162 @@ describe('options page Claude (PR 12.3)', () => {
     expect(errorFor('llmUrl')).toBe('');
   });
 
-  it('turns Explain on hover and Explain ahead off while Claude is picked, keeping them for Ollama (review on #88)', async () => {
-    const deps = accepted({ ...ON_CLAUDE, explainOnHover: true, explainAhead: 'pr' });
-    const page = await initOptionsPage(document, deps);
-    expect($<HTMLInputElement>('explainOnHover').disabled).toBe(true);
-    expect($<HTMLSelectElement>('explainAhead').disabled).toBe(true);
-    expect($('claude-hover-note').hidden).toBe(false);
-    expect(text('claude-ahead-note')).toContain('only lines you click are sent to Anthropic');
+  describe('Explain on hover and Explain ahead for Claude (PR 12.5)', () => {
+    const question = () => $('claude-background-notice');
+    const hover = () => $<HTMLInputElement>('claudeExplainOnHover');
+    const ahead = () => $<HTMLSelectElement>('claudeExplainAhead');
+    const tick = async (input: HTMLInputElement) => {
+      input.checked = !input.checked;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await flush();
+    };
+    const choose = async (select: HTMLSelectElement, value: string) => {
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await flush();
+    };
 
-    await page.save();
-    expect(await deps.getSettings()).toMatchObject({ explainOnHover: true, explainAhead: 'pr' });
+    it("shows Claude's own, off by default, with the usage line, and hides Ollama's, which are kept", async () => {
+      const deps = accepted({ ...ON_CLAUDE, explainOnHover: true, explainAhead: 'pr' });
+      const page = await initOptionsPage(document, deps);
+      expect($('explainOnHover').closest<HTMLElement>('.field')!.hidden).toBe(true);
+      expect($('explainAhead').closest<HTMLElement>('.field')!.hidden).toBe(true);
+      expect(hover().closest<HTMLElement>('.field')!.hidden).toBe(false);
+      expect(hover().checked).toBe(false);
+      expect(ahead().value).toBe('off');
+      expect(text('claude-hover-note')).toContain("counts against your plan's usage limits");
+      expect(text('claude-ahead-note')).toContain("counts against your plan's usage limits");
 
-    await pick('ollama');
-    expect($<HTMLInputElement>('explainOnHover').disabled).toBe(false);
-    expect($<HTMLSelectElement>('explainAhead').disabled).toBe(false);
-    expect($('claude-hover-note').hidden).toBe(true);
+      await page.save();
+      const update = deps.saveSettings.mock.calls.at(-1)![0];
+      expect(update).not.toHaveProperty('explainOnHover');
+      expect(update).not.toHaveProperty('explainAhead');
+      expect(await deps.getSettings()).toMatchObject({ explainOnHover: true, explainAhead: 'pr' });
+
+      await pick('ollama');
+      expect($<HTMLInputElement>('explainOnHover').checked).toBe(true);
+      expect(hover().closest<HTMLElement>('.field')!.hidden).toBe(true);
+    });
+
+    it('asks once before turning one on, and Keep off puts it back', async () => {
+      const deps = accepted();
+      const page = await initOptionsPage(document, deps);
+      expect(question().hidden).toBe(true);
+      await tick(hover());
+      expect(question().hidden).toBe(false);
+      expect(text('claude-background-text')).toContain('sent to Anthropic');
+
+      // Save waits for the answer.
+      await page.save();
+      expect(deps.saveSettings).not.toHaveBeenCalled();
+      expect(text('save-status')).toContain('Turn on or Keep off');
+
+      $('claude-background-cancel').click();
+      await flush();
+      expect(question().hidden).toBe(true);
+      expect(hover().checked).toBe(false);
+      expect(deps.claude.acceptBackground).not.toHaveBeenCalled();
+
+      await choose(ahead(), 'screen');
+      expect(question().hidden).toBe(false);
+      $('claude-background-cancel').click();
+      await flush();
+      expect(ahead().value).toBe('off');
+    });
+
+    it('Turn on remembers the yes on this computer, and Save keeps the setting for Claude', async () => {
+      const deps = accepted();
+      const page = await initOptionsPage(document, deps);
+      await tick(hover());
+      $('claude-background-accept').click();
+      await flush();
+      expect(deps.claude.acceptBackground).toHaveBeenCalledTimes(1);
+      expect(question().hidden).toBe(true);
+      expect(hover().checked).toBe(true);
+
+      // Asked once: Explain ahead turns on without asking again.
+      await choose(ahead(), 'pr');
+      expect(question().hidden).toBe(true);
+
+      await page.save();
+      expect(await deps.getSettings()).toMatchObject({
+        claudeExplainOnHover: true,
+        claudeExplainAhead: 'pr',
+        explainOnHover: false,
+        explainAhead: 'off',
+      });
+    });
+
+    it('Keep off undoes every change the question was about (review on #90)', async () => {
+      const deps = accepted();
+      const page = await initOptionsPage(document, deps);
+      await tick(hover());
+      await choose(ahead(), 'pr');
+      expect(question().hidden).toBe(false);
+      $('claude-background-cancel').click();
+      await flush();
+      expect(hover().checked).toBe(false);
+      expect(ahead().value).toBe('off');
+      await page.save();
+      expect(await deps.getSettings()).toMatchObject({
+        claudeExplainOnHover: false,
+        claudeExplainAhead: 'off',
+      });
+    });
+
+    it('asks at once for settings synced on from a computer that said yes, and Keep off turns them off (review on #90)', async () => {
+      const deps = accepted({
+        ...ON_CLAUDE,
+        claudeExplainOnHover: true,
+        claudeExplainAhead: 'screen',
+      });
+      const page = await initOptionsPage(document, deps);
+      expect(question().hidden).toBe(false);
+      expect(hover().checked).toBe(true);
+      await page.save();
+      expect(deps.saveSettings).not.toHaveBeenCalled();
+      $('claude-background-cancel').click();
+      await flush();
+      expect(hover().checked).toBe(false);
+      expect(ahead().value).toBe('off');
+      expect(text('save-status')).toContain('Unsaved changes');
+      await page.save();
+      expect(await deps.getSettings()).toMatchObject({
+        claudeExplainOnHover: false,
+        claudeExplainAhead: 'off',
+      });
+    });
+
+    it('keeps synced settings as they are once Turn on is pressed here', async () => {
+      const deps = accepted({ ...ON_CLAUDE, claudeExplainAhead: 'pr' });
+      await initOptionsPage(document, deps);
+      expect(question().hidden).toBe(false);
+      $('claude-background-accept').click();
+      await flush();
+      expect(deps.claude.acceptBackground).toHaveBeenCalledTimes(1);
+      expect(ahead().value).toBe('pr');
+    });
+
+    it('does not ask when this computer said yes before', async () => {
+      const deps = accepted();
+      deps.claude.backgroundConsent.mockResolvedValue(true);
+      await initOptionsPage(document, deps);
+      await tick(hover());
+      expect(question().hidden).toBe(true);
+    });
+
+    it("keeps Claude's Context size, empty for 32000, and checks it", async () => {
+      const deps = accepted({ ...ON_CLAUDE, claudeContextTokens: 64000 });
+      const page = await initOptionsPage(document, deps);
+      const input = $<HTMLInputElement>('claudeContextTokens');
+      expect(input.value).toBe('64000');
+      expect(input.closest<HTMLElement>('.field')!.hidden).toBe(false);
+      input.value = '';
+      await page.save();
+      expect((await deps.getSettings()).claudeContextTokens).toBe(0);
+      input.value = '1000';
+      await page.save();
+      expect(errorFor('claudeContextTokens')).toContain('32000');
+    });
   });
 });

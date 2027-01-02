@@ -155,14 +155,14 @@ export function describeLlmError(error: unknown, context: ErrorContext = {}): Er
 }
 
 /** When a usage limit resets, in the user's own time, if Claude Code said. */
-function resetText(resetsAt: string | undefined): string {
+export function resetText(resetsAt: string | undefined, now: Date = new Date()): string {
   const at = resetsAt ? new Date(resetsAt) : undefined;
   // No promise of when: limits reset on different schedules (review on #87).
   if (!at || Number.isNaN(at.getTime())) {
     return 'Claude Code did not say when it resets; check your usage at claude.ai under Settings, Usage.';
   }
   const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  const sameDay = at.toDateString() === new Date().toDateString();
+  const sameDay = at.toDateString() === now.toDateString();
   const day = sameDay ? '' : ` on ${at.toLocaleDateString(undefined, { weekday: 'long' })}`;
   return `It resets at ${time}${day}.`;
 }
@@ -198,4 +198,14 @@ function unavailableFix(reason: string | undefined): string {
  */
 export function llmErrorKind(error: unknown): LlmErrorKind | undefined {
   return error instanceof LlmError ? error.kind : undefined;
+}
+
+/**
+ * When a usage limit resets (PR 12.5), for a failed result, so the Claude
+ * banner can say when and offer Use Ollama until then; undefined otherwise.
+ */
+export function llmErrorResetsAt(error: unknown): string | undefined {
+  return error instanceof LlmError && error.kind === 'usage-limit'
+    ? error.details.resetsAt
+    : undefined;
 }

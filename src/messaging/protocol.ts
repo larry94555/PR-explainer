@@ -10,6 +10,7 @@ import type { DebugLogPayload } from '../debug/types';
 import type { ExplainPayload, ExplainResult } from '../explain/explainHandler';
 import type { AheadProgress } from '../explainAhead';
 import type { OllamaStatus } from '../llm/ollamaStatus';
+import type { ClaudeStatus } from '../llm/claudeStatus';
 import type { OpenSidePanelResult } from '../chat/sidePanelChat';
 import type { RatingUpdate } from '../ratings';
 import type { WarmupPayload, WarmupResult } from '../llm/warmup';
@@ -51,6 +52,13 @@ export interface RequestMap {
   // Sets Model server to Chrome built-in (PR 11.13): the popup's offer when
   // Ollama is not running and the built-in model is ready.
   useBuiltInModel: { payload: undefined; result: { modelServer: string } };
+  /** The Claude banner's status (PR 12.5); `retry` is its Try again. */
+  claudeStatus: { payload: { retry?: boolean } | undefined; result: ClaudeStatus };
+  /** The Claude banner's Use Ollama until then (PR 12.5). */
+  useOllamaUntilReset: {
+    payload: undefined;
+    result: { modelServer: 'ollama'; returnsAt: string | null };
+  };
   // Removes every rating (the settings page's Clear ratings button, PR 11.11).
   clearRatings: { payload: undefined; result: { cleared: true } };
 }

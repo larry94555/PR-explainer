@@ -13,9 +13,9 @@
 // and every line is missing, so each is asked on its own.
 
 import { promptBudget, thinkOption } from '../llm/contextSize';
-import { describeLlmError, llmErrorKind } from '../llm/describeLlmError';
+import { describeLlmError, llmErrorKind, llmErrorResetsAt } from '../llm/describeLlmError';
 import { chooseNumCtx } from '../llm/numCtx';
-import { sentToOf } from '../llm/sentTo';
+import { sentToOf, type SentTo } from '../llm/sentTo';
 import type { LlmErrorKind, LlmTimings } from '../llm/types';
 import { createRoundTripLog } from '../net/roundTrips';
 import { backgroundAllowed } from '../settings';
@@ -66,6 +66,8 @@ export type HunkResult =
       lines: { label: string; status: HunkLineStatus }[];
       /** The model that answered, when it was asked. */
       model?: string;
+      /** Set when the hunk went to Anthropic (review on #90), only once the model was asked. */
+      sentTo?: SentTo;
       timings?: LlmTimings;
       trace?: WorkerTrace;
     }
@@ -75,6 +77,8 @@ export type HunkResult =
       fix: string;
       /** Why the model call failed, when it did (PR 11.6). */
       kind?: LlmErrorKind;
+      /** For usage-limit (PR 12.5): when the limit resets, when Claude Code said. */
+      resetsAt?: string;
       trace?: WorkerTrace;
     };
 
@@ -114,6 +118,9 @@ export function linePayload(payload: ExplainPayload, line: HunkLinePayload): Exp
     ...(payload.debugId !== undefined && { debugId: payload.debugId }),
     job: {
       label: line.label,
+      // The hunk's place, so a follow-up keeps it (review on #90): a Whole PR
+      // line off screen stays off screen, which Claude's Lines on screen refuses.
+      ...(payload.job?.priority !== undefined && { priority: payload.job.priority }),
       ...(payload.job?.order !== undefined && { order: payload.job.order }),
     },
   };
@@ -136,11 +143,17 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
       ...tasks.trace(),
       roundTrips: roundTrips.list(tasks.origin),
     });
-    const failed = (message: string, fix: string, kind?: LlmErrorKind): HunkResult => ({
+    const failed = (
+      message: string,
+      fix: string,
+      kind?: LlmErrorKind,
+      resetsAt?: string,
+    ): HunkResult => ({
       status: 'failed',
       message,
       fix,
       ...(kind && { kind }),
+      ...(resetsAt && { resetsAt }),
       trace: trace(),
     });
     const settings = await tasks.time('settings', 'Read settings', () => deps.getSettings());
@@ -283,7 +296,9 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
           }),
         ),
       );
-      return result({ model, ...(timings && { timings }) });
+      // Where it went (review on #90), so the worker tells the right status;
+      // only when the model was asked, so a hunk never sent says nothing.
+      return result({ model, ...sentToOf(settings), ...(timings && { timings }) });
     } catch (error) {
       tasks.add('model', 'Wait for the model', startedAt, { status: 'failed' });
       windowTicket?.failed();
@@ -292,7 +307,7 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
         model: settings.model,
         platform: deps.platform,
       });
-      return failed(message, fix, llmErrorKind(error));
+      return failed(message, fix, llmErrorKind(error), llmErrorResetsAt(error));
     }
   };
 }

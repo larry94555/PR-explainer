@@ -20,7 +20,7 @@
 
 import type { LocalStorageLike } from './enabledState';
 import type { AheadProgress } from './explainAhead';
-import { TOOLBAR_CLAUDE_TITLE } from './llm/sentTo';
+import { TOOLBAR_CLAUDE_BACKGROUND_TITLE, TOOLBAR_CLAUDE_TITLE } from './llm/sentTo';
 
 // Copies of the key and default in src/enabledState.ts (the content script
 // cannot share code with this entry). toggle.test.ts checks they match.
@@ -99,9 +99,13 @@ export function pausedBadge(enabled: boolean): ActionBadge {
   return { text: '⏸', color: PAUSED_COLOR, title: `${PAUSED_TITLE}\n${actionBadge(true).title}` };
 }
 
-/** `badge` with the Claude line (PR 12.4) at the top of its tooltip. */
-export function withClaude(badge: ActionBadge): ActionBadge {
-  return { ...badge, title: `${TOOLBAR_CLAUDE_TITLE}\n${badge.title}` };
+/**
+ * `badge` with the Claude line (PR 12.4) at the top of its tooltip, which
+ * also names hover and Explain ahead while either is on for Claude (review on #90).
+ */
+export function withClaude(badge: ActionBadge, background = false): ActionBadge {
+  const line = background ? TOOLBAR_CLAUDE_BACKGROUND_TITLE : TOOLBAR_CLAUDE_TITLE;
+  return { ...badge, title: `${line}\n${badge.title}` };
 }
 
 async function draw(action: ActionLike, badge: ActionBadge, tabId?: number): Promise<void> {
@@ -152,8 +156,9 @@ export function setupToolbarToggle(deps: { action: ActionLike; storage: LocalSto
   /**
    * Shows or clears the Claude line (PR 12.4) in the tooltip, for every
    * tab: on while Model server is Claude and its notice was accepted here.
+   * `background`: Explain on hover or Explain ahead is on for Claude.
    */
-  showClaude(using: boolean): Promise<void>;
+  showClaude(using: boolean, background?: boolean): Promise<void>;
   /** Forgets a closed tab. */
   forgetTab(tabId: number): void;
 } {
@@ -172,7 +177,8 @@ export function setupToolbarToggle(deps: { action: ActionLike; storage: LocalSto
   let paused = false;
   // Claude picked (PR 12.4): every tooltip says code is sent to Anthropic.
   let claude = false;
-  const look = (badge: ActionBadge) => (claude ? withClaude(badge) : badge);
+  let claudeBackground = false;
+  const look = (badge: ActionBadge) => (claude ? withClaude(badge, claudeBackground) : badge);
   const drawAll = (enabled: boolean) =>
     draw(action, look(paused ? pausedBadge(enabled) : actionBadge(enabled)));
   const drawTab = (tabId: number, enabled: boolean) => {
@@ -224,10 +230,11 @@ export function setupToolbarToggle(deps: { action: ActionLike; storage: LocalSto
       });
       return queue;
     },
-    showClaude: (using) => {
+    showClaude: (using, background = false) => {
       run(async () => {
-        if (using === claude) return;
+        if (using === claude && background === claudeBackground) return;
         claude = using;
+        claudeBackground = background;
         const enabled = await readEnabled(storage);
         await drawAll(enabled);
         await Promise.all([...tabs.keys()].map((tabId) => drawTab(tabId, enabled)));

@@ -6,7 +6,14 @@ import { createLlmClient } from '../llm/createClient';
 import { detectPlatform } from '../llm/describeLlmError';
 import { loadMeasurements, saveMeasurement } from '../llm/speedTest';
 import { parseRatings, RATINGS_KEY } from '../ratings';
-import { claudeConsentOf, getSettings, saveClaudeConsent, saveSettings } from '../settings';
+import {
+  claudeBackgroundConsentOf,
+  claudeConsentOf,
+  getSettings,
+  saveClaudeBackgroundConsent,
+  saveClaudeConsent,
+  saveSettings,
+} from '../settings';
 import { initOptionsPage } from './optionsPage';
 import { initShortcuts } from './shortcuts';
 
@@ -40,6 +47,8 @@ void initOptionsPage(document, {
     // Kept on this computer only, never synced (review on #88).
     consent: () => claudeConsentOf(chrome.storage.local),
     accept: () => saveClaudeConsent(chrome.storage.local),
+    backgroundConsent: () => claudeBackgroundConsentOf(chrome.storage.local),
+    acceptBackground: () => saveClaudeBackgroundConsent(chrome.storage.local),
     status: () => new ClaudeCodeClient().status(),
     client: () => new ClaudeCodeClient(),
   },

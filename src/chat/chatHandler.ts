@@ -22,8 +22,19 @@
 // src/llm/loadedWindow.ts), so the next explanation knows how the model is
 // loaded without asking /api/ps.
 
-import { thinkOption, type ContextSizer, type ThinkingCheck } from '../llm/contextSize';
-import { describeLlmError, llmErrorKind, type Platform } from '../llm/describeLlmError';
+import { fitChatToBudget } from './chatBudget';
+import {
+  promptBudget,
+  thinkOption,
+  type ContextSizer,
+  type ThinkingCheck,
+} from '../llm/contextSize';
+import {
+  describeLlmError,
+  llmErrorKind,
+  llmErrorResetsAt,
+  type Platform,
+} from '../llm/describeLlmError';
 import type { LoadedWindowMemory } from '../llm/loadedWindow';
 import { provenanceOf, sentToOf, type Provenance, type SentTo } from '../llm/sentTo';
 import type { ChatMessage, LlmClient, LlmErrorKind } from '../llm/types';
@@ -49,6 +60,8 @@ export type ChatResult =
       fix: string;
       /** Why the model call failed (PR 11.6: tells Ollama is down). */
       kind?: LlmErrorKind;
+      /** For usage-limit (PR 12.5): when the limit resets, when Claude Code said. */
+      resetsAt?: string;
     };
 
 export interface ChatStreamOptions {
@@ -110,9 +123,26 @@ export function createChatHandler(deps: ChatDeps) {
       await deps.thinking?.(settings, signal, undefined, roundTrips),
       settings.letModelThink,
     );
+    // Claude Code takes no context size, so a Claude chat is kept within the
+    // prompt budget here (review on #90, src/chat/chatBudget.ts).
+    let messages = payload.messages;
+    if (settings.modelServer === 'claude' && contextTokens !== undefined) {
+      const fitted = fitChatToBudget(
+        messages,
+        promptBudget(contextTokens, chatResponseTokens(settings)),
+      );
+      if (!fitted) {
+        return {
+          status: 'failed',
+          message: `This chat is too long for Claude's ${contextTokens}-token Context size.`,
+          fix: 'Press **New chat** and ask again, or raise **Context size** in the settings.',
+        };
+      }
+      messages = fitted.messages;
+    }
     const windowTicket = deps.loadedWindow?.start(settings, contextTokens);
     try {
-      const stream = deps.createClient(settings, { roundTrips }).chatStream(payload.messages, {
+      const stream = deps.createClient(settings, { roundTrips }).chatStream(messages, {
         model: settings.model,
         temperature: settings.temperature,
         maxResponseTokens: chatResponseTokens(settings),
@@ -141,7 +171,14 @@ export function createChatHandler(deps: ChatDeps) {
         platform: deps.platform,
       });
       const kind = llmErrorKind(error);
-      return { status: 'failed', message, fix, ...(kind && { kind }) };
+      const resetsAt = llmErrorResetsAt(error);
+      return {
+        status: 'failed',
+        message,
+        fix,
+        ...(kind && { kind }),
+        ...(resetsAt && { resetsAt }),
+      };
     }
   };
 }

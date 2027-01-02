@@ -1,3 +1,4 @@
+import { claudeConcurrency } from '../src/settings';
 import type { Provenance } from '../src/llm/sentTo';
 import {
   createPrefetchQueue,
@@ -236,6 +237,62 @@ describe('paused while Ollama is down (PR 11.6)', () => {
     expect(env.live()).toEqual([]);
     env.queue.setPaused(false, 'ollama');
     expect(env.live().map((r) => r.payload)).toEqual(['a']);
+  });
+});
+
+describe('paused for Claude (PR 12.5)', () => {
+  it('runs one job at a time with Claude, even with Requests at once saved as 4 (review on #90)', () => {
+    expect(claudeConcurrency(true, 4)).toBe(1);
+    expect(claudeConcurrency(false, 4)).toBe(4);
+    const env = setup({ concurrency: () => claudeConcurrency(true, 4) });
+    for (const name of ['a', 'b', 'c']) void env.queue.add(env.job(name));
+    expect(env.live()).toHaveLength(1);
+  });
+
+  it('runs clicks from two tabs one at a time with Claude, the background still giving way (review on #90)', async () => {
+    const env = setup({
+      concurrency: () => claudeConcurrency(true, 4),
+      oneClickAtATime: () => true,
+    });
+    void env.queue.add(env.job('bg'));
+    expect(env.live().map((r) => r.payload)).toEqual(['bg']);
+    const one = env.queue.add(env.job('tab1-x', 'click', { tab: 1 }));
+    const two = env.queue.add(env.job('tab2-y', 'click', { tab: 2 }));
+    // The background stopped for the first click; the second waits for it.
+    expect(env.live().map((r) => r.payload)).toEqual(['tab1-x']);
+    env.live()[0]!.finish();
+    await expect(one).resolves.toMatchObject({ text: 'answer to tab1-x' });
+    await settle();
+    expect(env.live().map((r) => r.payload)).toEqual(['tab2-y']);
+    env.live()[0]!.finish();
+    await expect(two).resolves.toMatchObject({ text: 'answer to tab2-y' });
+    await settle();
+    // Then the background comes back.
+    expect(env.live().map((r) => r.payload)).toEqual(['bg']);
+  });
+
+  it('still runs two clicks at once with Ollama', () => {
+    const env = setup({ oneClickAtATime: () => false });
+    void env.queue.add(env.job('tab1-x', 'click', { tab: 1 }));
+    void env.queue.add(env.job('tab2-y', 'click', { tab: 2 }));
+    expect(env.live()).toHaveLength(2);
+  });
+
+  it('holds background work while the Claude banner shows, and still runs a click', async () => {
+    const env = setup();
+    env.queue.setPaused(true, 'claude-status');
+    void env.queue.add(env.job('a'));
+    void env.queue.add(env.job('h', 'hovered'));
+    expect(env.live()).toEqual([]);
+    const click = env.queue.add(env.job('x', 'click'));
+    expect(env.live().map((r) => r.payload)).toEqual(['x']);
+    env.live()[0]!.finish();
+    await expect(click).resolves.toMatchObject({ text: 'answer to x' });
+    // Background work turned on for Claude does not resume while the banner shows.
+    env.queue.setPaused(false, 'claude');
+    expect(env.live()).toEqual([]);
+    env.queue.setPaused(false, 'claude-status');
+    expect(env.live().map((r) => r.payload)).toEqual(['h']);
   });
 });
 

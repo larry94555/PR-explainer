@@ -12,13 +12,24 @@
 // It imports types only from the service worker's side, as the content
 // script cannot share runtime code with it (see src/content.ts).
 
+import type {
+  CLAUDE_STATUS_KEY as WORKER_CLAUDE_KEY,
+  ClaudeProblem,
+  ClaudeStatus,
+} from './llm/claudeStatus';
 import type { OLLAMA_STATUS_KEY as WORKER_STATUS_KEY, OllamaStatus } from './llm/ollamaStatus';
 import { applyTheme, THEME_VARS, watchTheme } from './theme';
 
 /** The chrome.storage.local key the service worker keeps the status under. */
 export const OLLAMA_STATUS_KEY: typeof WORKER_STATUS_KEY = 'ollamaStatus';
 
+/** The chrome.storage.local key of the Claude status (PR 12.5, src/llm/claudeStatus.ts). */
+export const CLAUDE_STATUS_KEY: typeof WORKER_CLAUDE_KEY = 'claudeStatus';
+
 export const BANNER_ID = 'pr-explainer-status';
+
+/** What a banner shows: Ollama's status, or from PR 12.5 Claude's. */
+export type BannerStatus = OllamaStatus | ClaudeStatus;
 
 export type BannerPlatform = 'windows' | 'mac' | 'other';
 
@@ -36,10 +47,30 @@ export interface BannerText {
   fix: string;
   /** A command to run, shown as code after the fix. */
   command?: string;
+  /**
+   * The Claude usage limit (PR 12.5): a button that switches to Ollama,
+   * `until` the limit resets when its time is known, otherwise `now`.
+   */
+  useOllama?: 'until' | 'now';
 }
 
+/** The button's words for BannerText.useOllama. */
+export const USE_OLLAMA_LABELS = Object.freeze({
+  until: 'Use Ollama until then',
+  now: 'Use Ollama',
+});
+
 /** The banner's words for `status`, or null when there is nothing to show. */
-export function bannerText(status: OllamaStatus, platform: BannerPlatform): BannerText | null {
+export function bannerText(status: BannerStatus, platform: BannerPlatform): BannerText | null {
+  if ('message' in status) {
+    // Claude's problems come with their words, written by the service worker.
+    return {
+      message: status.message,
+      fix: status.fix,
+      ...(status.command && { command: status.command }),
+      ...(status.state === 'usage-limit' && { useOllama: status.resetsAt ? 'until' : 'now' }),
+    };
+  }
   if (status.state === 'down') {
     return {
       message: 'Ollama is not running.',
@@ -103,7 +134,7 @@ const STYLE = `
     font: 12px ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
     white-space: nowrap;
   }
-  .retry {
+  .retry, .use-ollama {
     flex: none;
     padding: 3px 10px;
     border: 1px solid var(--pe-border);
@@ -114,9 +145,10 @@ const STYLE = `
     font-weight: 500;
     cursor: pointer;
   }
-  .retry:hover:not(:disabled) { background: var(--pe-hover-bg); }
-  .retry:disabled { color: var(--pe-muted); cursor: default; }
-  .retry:focus-visible { outline: 2px solid var(--pe-focus); outline-offset: 1px; }
+  .retry:hover:not(:disabled), .use-ollama:hover:not(:disabled) { background: var(--pe-hover-bg); }
+  .retry:disabled, .use-ollama:disabled { color: var(--pe-muted); cursor: default; }
+  .retry:focus-visible, .use-ollama:focus-visible { outline: 2px solid var(--pe-focus); outline-offset: 1px; }
+  .use-ollama[hidden] { display: none; }
 `;
 
 export function findStatusBanner(doc: Document): HTMLElement | null {
@@ -136,6 +168,8 @@ export interface BannerOptions {
   platform: BannerPlatform;
   /** The Try again button: resolves once the check is done. */
   onRetry(): Promise<unknown>;
+  /** The Claude usage limit's Use Ollama button (PR 12.5): resolves once switched. */
+  onUseOllama?(): Promise<unknown>;
 }
 
 /**
@@ -145,7 +179,7 @@ export interface BannerOptions {
  */
 export function showStatusBanner(
   doc: Document,
-  status: OllamaStatus,
+  status: BannerStatus,
   options: BannerOptions,
 ): HTMLElement | null {
   const text = bannerText(status, options.platform);
@@ -173,7 +207,11 @@ export function showStatusBanner(
     retry.type = 'button';
     retry.className = 'retry';
     retry.textContent = 'Try again';
-    banner.append(icon, body, retry);
+    const useOllama = doc.createElement('button');
+    useOllama.type = 'button';
+    useOllama.className = 'use-ollama';
+    useOllama.hidden = true;
+    banner.append(icon, body, useOllama, retry);
     shadow.append(style, banner);
     doc.body.append(host);
     applyTheme(host, doc);
@@ -214,6 +252,20 @@ export function showStatusBanner(
       retry.textContent = 'Try again';
     };
     options.onRetry().then(done, done);
+  };
+  // Use Ollama (until then) for the Claude usage limit (PR 12.5).
+  const useOllama = shadow.querySelector<HTMLButtonElement>('.use-ollama')!;
+  const label = text.useOllama && options.onUseOllama ? USE_OLLAMA_LABELS[text.useOllama] : '';
+  useOllama.hidden = !label;
+  useOllama.disabled = false;
+  useOllama.textContent = label;
+  useOllama.onclick = () => {
+    if (useOllama.disabled || !options.onUseOllama) return;
+    useOllama.disabled = true;
+    const done = () => {
+      useOllama.disabled = false;
+    };
+    options.onUseOllama().then(done, done);
   };
   return host;
 }
@@ -258,6 +310,72 @@ export function followOllamaStatus(
   events.addListener((changes, areaName) => {
     if (areaName === 'local' && Object.hasOwn(changes, OLLAMA_STATUS_KEY)) {
       update(changes[OLLAMA_STATUS_KEY]!.newValue);
+    }
+  });
+  return { current: () => current, set: update };
+}
+
+const CLAUDE_PROBLEM_STATES: readonly ClaudeProblem[] = [
+  'helper-missing',
+  'claude-signed-out',
+  'usage-limit',
+];
+
+/**
+ * A stored Claude status read back (PR 12.5), or fine when it is not one (it
+ * is checked, not trusted). The content script's copy of toClaudeStatus in
+ * src/llm/claudeStatus.ts, which it cannot import; statusBanner.test.ts
+ * checks the two agree.
+ */
+export function toClaudeBannerStatus(value: unknown): ClaudeStatus {
+  if (typeof value !== 'object' || value === null) return { state: 'ok' };
+  const v = value as Record<string, unknown>;
+  const state = v.state as ClaudeProblem;
+  if (
+    !CLAUDE_PROBLEM_STATES.includes(state) ||
+    typeof v.message !== 'string' ||
+    typeof v.fix !== 'string'
+  ) {
+    return { state: 'ok' };
+  }
+  const resetsAt =
+    typeof v.resetsAt === 'string' && !Number.isNaN(new Date(v.resetsAt).getTime())
+      ? v.resetsAt
+      : undefined;
+  return {
+    state,
+    message: v.message,
+    fix: v.fix,
+    ...(typeof v.command === 'string' && v.command && { command: v.command }),
+    ...(resetsAt && { resetsAt }),
+  };
+}
+
+export interface ClaudeStatusFollower {
+  current(): ClaudeStatus;
+  /** The status as the service worker answered it. */
+  set(status: unknown): void;
+}
+
+/**
+ * Follows the Claude status the service worker keeps in chrome.storage.local
+ * (PR 12.5), as followOllamaStatus does for Ollama: from each change, and
+ * from what the page asks the worker when its diffs open.
+ */
+export function followClaudeStatus(
+  events: StatusChangedEvent,
+  onChange: (status: ClaudeStatus) => void,
+): ClaudeStatusFollower {
+  let current: ClaudeStatus = { state: 'ok' };
+  const update = (value: unknown) => {
+    const next = toClaudeBannerStatus(value);
+    if (JSON.stringify(next) === JSON.stringify(current)) return;
+    current = next;
+    onChange(next);
+  };
+  events.addListener((changes, areaName) => {
+    if (areaName === 'local' && Object.hasOwn(changes, CLAUDE_STATUS_KEY)) {
+      update(changes[CLAUDE_STATUS_KEY]!.newValue);
     }
   });
   return { current: () => current, set: update };

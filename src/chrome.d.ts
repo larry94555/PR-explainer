@@ -48,6 +48,10 @@ declare const chrome: {
       ): void;
     };
   };
+  // Goes back to Claude when a usage limit resets (PR 12.5, src/llm/claudeReturn.ts).
+  alarms: import('./llm/claudeReturn').AlarmsLike & {
+    onAlarm: { addListener(listener: (alarm: { name: string }) => void): void };
+  };
   storage: {
     sync: import('./settings').StorageAreaLike;
     local: import('./enabledState').LocalStorageLike;

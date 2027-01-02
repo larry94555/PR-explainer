@@ -1,3 +1,5 @@
+import { chatTokens, codeOfQuestion, fitChatToBudget } from '../src/chat/chatBudget';
+import { ChatSession } from '../src/chat/chatSession';
 import { createChatHandler, isChatMessages } from '../src/chat/chatHandler';
 import { createLlmClient } from '../src/llm/createClient';
 import { createLoadedWindowMemory } from '../src/llm/loadedWindow';
@@ -334,5 +336,127 @@ describe('chat handler with a Chat model of its own (PR 9.14)', () => {
     expect(result.status).toBe('failed');
     expect(JSON.stringify(result)).toContain('qwen2.5-coder:7b');
     expect(JSON.stringify(result)).not.toContain('1.5b');
+  });
+});
+
+describe('Claude chat within the prompt budget (PR 12.5, review on #90)', () => {
+  const long = (words: number) => 'word '.repeat(words);
+  // A chat about code, then 30 long earlier turns, then the question.
+  const chat = (turns: number, questionWords = 5): ChatMessage[] => [
+    { role: 'system', content: 'You help review a PR.' },
+    { role: 'user', content: 'Explain this code.' },
+    { role: 'assistant', content: '## What it does\nA.' },
+    ...Array.from({ length: turns }, (_, i): ChatMessage[] => [
+      { role: 'user', content: `Question ${i}. ${long(800)}` },
+      { role: 'assistant', content: `Answer ${i}. ${long(800)}` },
+    ]).flat(),
+    { role: 'user', content: `The question now. ${long(questionWords)}` },
+  ];
+
+  function claudeSetup(contextTokens: number, modelServer: Settings['modelServer'] = 'claude') {
+    const chatStream = vi.fn<
+      (messages: ChatMessage[], options: ChatOptions) => AsyncGenerator<string, ChatStreamEnd>
+    >(async function* () {
+      yield 'ok';
+      return { model: 'haiku', doneReason: 'stop' };
+    });
+    const client = { chatStream } as unknown as LlmClient;
+    const handler = createChatHandler({
+      getSettings: async () => ({ ...DEFAULT_SETTINGS, modelServer, model: 'haiku' }),
+      createClient: () => client,
+      platform: 'windows',
+      contextTokens: async () => contextTokens,
+    });
+    return { handler, chatStream };
+  }
+
+  it('keeps the code, its explanation and the question, and leaves out the oldest turns', async () => {
+    const messages = chat(30);
+    expect(chatTokens(messages)).toBeGreaterThan(32_000);
+    const { handler, chatStream } = claudeSetup(32_000);
+    await expect(handler({ messages })).resolves.toMatchObject({ status: 'done' });
+    const sent = chatStream.mock.calls[0]![0];
+    expect(chatTokens(sent)).toBeLessThanOrEqual(32_000 - 1024);
+    expect(sent.slice(0, 3)).toEqual(messages.slice(0, 3));
+    expect(sent.at(-1)).toEqual(messages.at(-1));
+    // The newest earlier turns are kept, the oldest go, and turns still alternate.
+    expect(sent.at(-2)!.content).toMatch(/^Answer 29\./);
+    expect(sent.some((m) => m.content.startsWith('Question 0.'))).toBe(false);
+    sent.slice(1).forEach((m, i) => expect(m.role).toBe(i % 2 === 0 ? 'user' : 'assistant'));
+  });
+
+  it('sends a short chat whole, and a raised Context size keeps more', async () => {
+    const short = chat(2);
+    const a = claudeSetup(32_000);
+    await a.handler({ messages: short });
+    expect(a.chatStream.mock.calls[0]![0]).toEqual(short);
+    const b = claudeSetup(200_000);
+    await b.handler({ messages: chat(30) });
+    expect(b.chatStream.mock.calls[0]![0]).toHaveLength(chat(30).length);
+  });
+
+  it('sends nothing when the question alone is over the budget', async () => {
+    const { handler, chatStream } = claudeSetup(32_000);
+    const result = await handler({ messages: chat(0, 40_000) });
+    expect(result).toMatchObject({
+      status: 'failed',
+      message: expect.stringContaining('too long'),
+    });
+    expect(chatStream).not.toHaveBeenCalled();
+  });
+
+  it('leaves an Ollama chat to Ollama, which trims it with num_ctx', async () => {
+    const { handler, chatStream } = claudeSetup(4096, 'ollama');
+    await handler({ messages: chat(30) });
+    expect(chatStream.mock.calls[0]![0]).toEqual(chat(30));
+    expect(fitChatToBudget(chat(1), 1_000_000)?.dropped).toBe(0);
+  });
+});
+
+describe('the code a trimmed Claude chat is about (review on #90)', () => {
+  const long = (words: number) => 'word '.repeat(words);
+  const explanation = { what: 'A.', why: 'B.', concerns: 'C.' };
+
+  it('moves the code moved on to onto the question when its first question is left out', () => {
+    const session = new ChatSession({ context: 'const a = 1; // code A', explanation });
+    session.addTurn(`About A. ${long(50)}`, `A answer. ${long(50)}`);
+    session.addCode({ context: 'const b = 2; // code B', about: '`b.ts` line 2' });
+    session.addTurn(`About B. ${long(800)}`, `B answer. ${long(800)}`);
+    for (let i = 0; i < 20; i++)
+      session.addTurn(`More ${i}. ${long(800)}`, `Reply ${i}. ${long(800)}`);
+    const messages = session.messagesFor('And now?');
+    // The first question about B carries its code; later ones do not.
+    expect(codeOfQuestion(messages.find((m) => m.content.includes('About B.'))!.content)).toContain(
+      'code B',
+    );
+    expect(codeOfQuestion(messages.at(-1)!.content)).toBe('');
+
+    const fitted = fitChatToBudget(messages, 20_000)!;
+    expect(fitted.dropped).toBeGreaterThan(1);
+    expect(fitted.messages.some((m) => m.content.includes('About B.'))).toBe(false);
+    // The question now starts with B's code, so the chat is not sent with only A's.
+    const asked = fitted.messages.at(-1)!.content;
+    expect(asked).toContain('code B');
+    expect(asked.endsWith('And now?')).toBe(true);
+    expect(chatTokens(fitted.messages)).toBeLessThanOrEqual(20_000);
+  });
+
+  it('leaves the code where it is while its question is kept, and does not add old code over newer', () => {
+    const session = new ChatSession({ context: 'code A', explanation });
+    session.addCode({ context: 'code B', about: 'B' });
+    session.addTurn(`About B. ${long(800)}`, `B answer. ${long(800)}`);
+    session.addCode({ context: 'code C', about: 'C' });
+    session.addTurn(`About C. ${long(50)}`, `C answer. ${long(50)}`);
+    const messages = session.messagesFor('Next?');
+    const fitted = fitChatToBudget(messages, 1_500)!;
+    // B's turn went, C's is kept with its code: the question gets nothing.
+    expect(fitted.messages.some((m) => m.content.includes('About B.'))).toBe(false);
+    expect(fitted.messages.some((m) => m.content.includes('code C'))).toBe(true);
+    expect(fitted.messages.at(-1)!.content).toBe('Next?');
+    // A question with code of its own keeps it, and nothing older is added.
+    session.addCode({ context: 'code D', about: 'D' });
+    const withD = fitChatToBudget(session.messagesFor('D?'), 1_500)!;
+    expect(withD.messages.at(-1)!.content).toContain('code D');
+    expect(withD.messages.at(-1)!.content).not.toContain('code C');
   });
 });

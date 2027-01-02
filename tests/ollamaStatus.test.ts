@@ -75,8 +75,9 @@ describe('what a request says about Ollama', () => {
     expect(stateOfResult({ status: 'done' })).toBe('up');
     // A cached answer says nothing: the model was not asked.
     expect(stateOfResult({ status: 'done', cached: { savedAt: 1 } })).toBeUndefined();
-    expect(stateOfResult({ status: 'hunk', lines: [{ status: 'cached' }] })).toBeUndefined();
-    expect(stateOfResult({ status: 'hunk', lines: [{ status: 'missing' }] })).toBe('up');
+    // A hunk says Ollama is up only when the model answered it (review on #90).
+    expect(stateOfResult({ status: 'hunk', model: 'qwen' })).toBe('up');
+    expect(stateOfResult({ status: 'hunk' })).toBeUndefined();
   });
 
   it('gives the kind of an LlmError, and nothing for another error', () => {

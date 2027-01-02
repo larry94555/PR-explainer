@@ -85,6 +85,11 @@ export interface RoundTrip {
   reply?: string;
   /** For /api/chat: thinking Ollama returned in its own field. */
   thinking?: string;
+  /**
+   * For a Claude Code request (PR 12.5): milliseconds from sending it to its
+   * first piece of text, which includes starting Claude Code.
+   */
+  firstTextMs?: number;
   /** For /api/chat: where Ollama says its time went, from the reply's last line (PR 9.4). */
   timings?: LlmTimings;
   /**

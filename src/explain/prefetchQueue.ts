@@ -9,7 +9,8 @@
 // they came. At most `concurrency` jobs run at once (1 by default), and no
 // background job starts while a click runs.
 //
-// - A click always runs at once. It stops the background jobs that are
+// - A click runs at once (with `oneClickAtATime`, once no other click
+//   runs: review on #90). It stops the background jobs that are
 //   running (so Ollama is free for it) and puts them back at the front of
 //   their priority. A click that joins a job already running does the same,
 //   without stopping that job. A hovered line does the same to the lower jobs when
@@ -145,6 +146,12 @@ export interface QueueDeps<P, R> {
    * start, so a change to Requests at once (PR 10.6) applies at once.
    */
   concurrency?: number | (() => number);
+  /**
+   * Clicks also wait for one another (review on #90): with Claude, a click
+   * from a second tab waits for the click running instead of sending a second request at once. Read each time a click
+   * could start. Background jobs still give way to every click.
+   */
+  oneClickAtATime?: boolean | (() => boolean);
   /** Hears every change to the jobs, so they can be saved (PR 11.5). */
   onChange?(): void;
   /** Clock in milliseconds. Defaults to Date.now. */
@@ -215,8 +222,12 @@ export interface PrefetchQueue<P, R> {
 }
 
 /** Why background work is paused: on battery (PR 11.3) or Ollama down (PR 11.6). */
-/** PR 11.3, PR 11.6, and `claude`: Model server is on Claude (review on #88). */
-export type PauseReason = 'battery' | 'ollama' | 'claude';
+/**
+ * PR 11.3, PR 11.6, `claude`: Model server is on Claude with no background
+ * work turned on for it (review on #88, PR 12.5), and `claude-status`: the
+ * Claude banner shows a problem (PR 12.5).
+ */
+export type PauseReason = 'battery' | 'ollama' | 'claude' | 'claude-status';
 
 /** A background job as it is saved across a worker restart (PR 11.5). */
 export interface SavedJob<P> {
@@ -440,6 +451,14 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
   /** A click is running, or waiting for the hunk job that answers it. */
   const clickActive = () => [...jobs.values()].some((job) => job.spec.priority === 'click');
 
+  const oneClickAtATime = () =>
+    typeof deps.oneClickAtATime === 'function' ? deps.oneClickAtATime() : !!deps.oneClickAtATime;
+
+  /** Another click is already running and clicks go one at a time. */
+  const clickWaits = (job: Job<P, R>) =>
+    oneClickAtATime() &&
+    running().some((other) => other !== job && other.spec.priority === 'click');
+
   /** Starts waiting jobs while there is room. */
   function pump(): void {
     for (const job of waiting()) {
@@ -448,6 +467,8 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
         // The hunk job answering this line goes on alone; then the click
         // finds the answer in the cache.
         if (cover) makeRoom(cover);
+        // With one click at a time, it waits its turn; the background still stops.
+        else if (clickWaits(job)) makeRoom(job);
         else startClick(job);
       }
       // While a click runs, the background waits, so the click has Ollama to itself.
@@ -514,7 +535,7 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
         if (click && soFar) options.onChunk?.(soFar, job.run?.provenance);
         // A click joining a running job keeps it going and stops the other
         // background jobs, as a new click would.
-        if (click && job.run) startClick(job);
+        if (click && job.run) makeRoom(job);
       } else {
         job = { spec, seq: ++seq, front: 0, attempts: 0, callers: new Set([caller]) };
         jobs.set(spec.id, job);

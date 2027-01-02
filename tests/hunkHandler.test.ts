@@ -1,3 +1,7 @@
+import { explainJob } from '../src/explain/prefetchQueue';
+import { claudeStateOfResult, statusFor } from '../src/llm/claudeStatus';
+import { stateOfResult as ollamaStateOfResult } from '../src/llm/ollamaStatus';
+import { CLAUDE_BACKGROUND_OFF } from '../src/settings';
 import { createExplainCache, type SessionStorageLike } from '../src/explain/explainCache';
 import { createExplainHandler, type ExplainDeps } from '../src/explain/explainHandler';
 import {
@@ -216,6 +220,16 @@ describe('explaining a whole hunk in one request', () => {
     await expect(setup('').explainHunk({ context: 'x', pr: PR })).rejects.toThrow();
   });
 
+  it("keeps the hunk's place for a line that goes back on its own (review on #90)", () => {
+    const payload = linePayload(
+      { ...ask(), job: { label: 'h', priority: 'rest', order: 2 } },
+      LINES[1]!,
+    );
+    expect(payload.job).toEqual({ label: LINES[1]!.label, priority: 'rest', order: 2 });
+    // So the queue runs it as Whole PR work, which Claude's Lines on screen refuses.
+    expect(explainJob(payload).priority).toBe('rest');
+  });
+
   it('builds the single-line request a missing line goes back as', () => {
     expect(
       linePayload(
@@ -239,7 +253,14 @@ describe('explaining a whole hunk in one request', () => {
 });
 
 describe('background work with Claude (review on #88)', () => {
-  const CLAUDE: Settings = { ...SETTINGS, modelServer: 'claude', model: 'haiku' };
+  // As the worker reads them (serverSettings): background work off for Claude.
+  const CLAUDE: Settings = {
+    ...SETTINGS,
+    modelServer: 'claude',
+    model: 'haiku',
+    explainOnHover: false,
+    explainAhead: 'off',
+  };
 
   // Model server moves to Claude after the queue started the job: the
   // handler's own read of the settings is the one that decides.
@@ -266,11 +287,94 @@ describe('background work with Claude (review on #88)', () => {
       );
       expect(result).toMatchObject({
         status: 'failed',
-        message: 'Explain on hover and Explain ahead are off while Claude is picked.',
+        message: CLAUDE_BACKGROUND_OFF,
       });
       expect(env.createClient).not.toHaveBeenCalled();
       expect(env.chatStream).not.toHaveBeenCalled();
     }
+  });
+
+  it('sends a hovered line only with Explain on hover on for Claude, and hunks only with Explain ahead on (PR 12.5)', async () => {
+    const run = async (settings: Settings, priority: string, hunk = false) => {
+      const env = setup([part(1), part(2), part(3)].join('\n'));
+      const deps: ExplainDeps = { ...env.deps, getSettings: async () => settings };
+      const result = hunk
+        ? await createHunkExplainHandler(deps)(ask(), { priority })
+        : await createExplainHandler(deps)(
+            { context: LINES[0]!.context, pr: PR, cause: 'hover' },
+            { priority },
+          );
+      return { result, sent: env.chatStream.mock.calls.length > 0 };
+    };
+    const hover = { ...CLAUDE, explainOnHover: true };
+    expect((await run(hover, 'hovered')).sent).toBe(true);
+    expect((await run(hover, 'on-screen')).sent).toBe(false);
+    expect((await run(hover, 'on-screen', true)).sent).toBe(false);
+    const ahead = { ...CLAUDE, explainAhead: 'screen' as const };
+    expect((await run(ahead, 'hovered')).sent).toBe(false);
+    expect((await run(ahead, 'on-screen')).sent).toBe(true);
+    expect((await run(ahead, 'on-screen', true)).sent).toBe(true);
+  });
+
+  it('says nothing about Claude or Ollama for a hunk too big to send: no model, not sent (review on #90)', async () => {
+    const big: Settings = {
+      ...CLAUDE,
+      explainAhead: 'pr',
+      contextTokens: 512,
+      maxResponseTokens: 120,
+    };
+    const env = setup('', { settings: big });
+    const result = await env.explainHunk(ask(), { priority: 'rest' });
+    expect(env.chatStream).not.toHaveBeenCalled();
+    expect(result.status).toBe('hunk');
+    expect(result).not.toHaveProperty('model');
+    expect(result).not.toHaveProperty('sentTo');
+    // So the worker neither clears a Claude problem nor tells Ollama's status.
+    expect(claudeStateOfResult(result)).toBeUndefined();
+    expect(statusFor(result, true)).toBe('neither');
+    // Nor Ollama's, after a switch to Ollama before it came back.
+    expect(statusFor(result, false)).toBe('neither');
+    expect(ollamaStateOfResult(result)).toBeUndefined();
+    // One the model answered still counts, and says it went to Anthropic.
+    const sent = setup([part(1), part(2), part(3)].join('\n'), {
+      settings: { ...CLAUDE, explainAhead: 'pr' },
+    });
+    const answered = await sent.explainHunk(ask(), { priority: 'rest' });
+    expect(answered).toMatchObject({ status: 'hunk', model: 'haiku', sentTo: 'anthropic' });
+    expect(claudeStateOfResult(answered)).toBe('ok');
+    expect(statusFor(answered, true)).toBe('claude');
+    // An Ollama hunk the model answered still says Ollama is up.
+    const ollama = setup([part(1), part(2), part(3)].join('\n'));
+    const fromOllama = await ollama.explainHunk(ask());
+    expect(statusFor(fromOllama, false)).toBe('ollama');
+    expect(ollamaStateOfResult(fromOllama)).toBe('up');
+  });
+
+  it('sends none of the Whole PR work still queued once Claude is on Lines on screen (review on #90)', async () => {
+    const screen: Settings = { ...CLAUDE, explainAhead: 'screen' };
+    for (const priority of ['near-screen', 'rest']) {
+      for (const hunk of [false, true]) {
+        const env = setup([part(1), part(2), part(3)].join('\n'));
+        // Queued under Whole PR, run after the switch to Lines on screen.
+        const deps: ExplainDeps = { ...env.deps, getSettings: async () => screen };
+        const result = hunk
+          ? await createHunkExplainHandler(deps)(ask(), { priority })
+          : await createExplainHandler(deps)(
+              { context: LINES[0]!.context, pr: PR, cause: 'ahead' },
+              { priority },
+            );
+        expect(result).toMatchObject({ status: 'failed' });
+        expect(env.chatStream).not.toHaveBeenCalled();
+      }
+    }
+    // Whole PR itself still sends them.
+    const env = setup([part(1), part(2), part(3)].join('\n'));
+    const deps: ExplainDeps = {
+      ...env.deps,
+      getSettings: async () => ({ ...CLAUDE, explainAhead: 'pr' }),
+    };
+    await createHunkExplainHandler(deps)(ask(), { priority: 'rest' });
+    expect(env.chatStream).toHaveBeenCalled();
   });
 
   it('sends no hunk to Claude', async () => {

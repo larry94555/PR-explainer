@@ -793,6 +793,50 @@ describe('Whole PR (PR 10.6)', () => {
     expect(options).toEqual({ debugId: 'ahead-1', job: { priority: 'rest', order: 0 } });
   });
 
+  it('never puts off-screen lines in an on-screen hunk request (review on #90)', async () => {
+    const hunk: DiffHunk = {
+      header: '@@ -1 +1,4 @@',
+      index: 0,
+      lines: [1, 2, 3, 4].map((n) => ({
+        filePath: 'f.ts',
+        lineNumber: n,
+        side: 'added' as const,
+        text: `line ${n}`,
+      })),
+    };
+    // One hunk whose lines are at different places: only line 1 is on screen.
+    const lines = [1, 2, 3, 4].map((n, order) => ({
+      ...prLine('f.ts', n, order),
+      hunk: { id: 'patch:0', read: () => hunk },
+    }));
+    const explainHunk = vi.fn<NonNullable<ExplainAheadDeps['explainHunk']>>(() => ({
+      result: new Promise<HunkResult>(() => {}),
+      stop: () => {},
+    }));
+    const env = prSetup({ prLines: async () => lines, explainHunk, concurrency: () => 4 });
+    env.setScreen([shown('f.ts', 1), shown('f.ts', 2)]);
+    env.ahead.restart();
+    await env.idle();
+    const sent = [
+      ...explainHunk.mock.calls.map(([request, options]) => ({
+        lines: request.lines.map((l) => l.label),
+        priority: options?.job?.priority,
+      })),
+      ...env.streams.map((stream) => ({
+        lines: [stream.text.replace('context of ', '')],
+        priority: stream.options.job?.priority,
+      })),
+    ];
+    expect(sent.map((r) => r.priority)).toContain('on-screen');
+    for (const request of sent) {
+      if (request.priority === 'on-screen') {
+        expect(request.lines.every((l) => /f\.ts(:added)?:[12]$/.test(l))).toBe(true);
+      } else {
+        expect(request.lines.some((l) => /f\.ts(:added)?:[12]$/.test(l))).toBe(false);
+      }
+    }
+  });
+
   it('counts only the lines a hunk answered toward the limit (review on #65)', async () => {
     const hunk: DiffHunk = {
       header: '@@ -1 +1,2 @@',
