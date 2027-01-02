@@ -501,6 +501,12 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       // With Claude, the hidden Ollama fields were not saved: show the saved ones again.
       if (saved.modelServer === 'claude') fillOllamaFields(saved);
       showSaveStatus(SAVED_TEXT);
+      // The Speed test's In use follows what was saved (review on #91).
+      if (waitingForServer) {
+        waitingForServer = false;
+        speedStatus.textContent = '';
+      }
+      showResults(lastResults);
     } catch (error) {
       if (error instanceof SettingsValidationError) {
         showIssues(error.issues);
@@ -726,11 +732,11 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     resultsFinal = final;
     resultsClaude = claude;
     const pick = final ? fastestUnderGoal(results) : undefined;
-    // With Claude, In use only when the saved settings explain with Claude
-    // and this model; picked as Claude's model but not saved as the server,
-    // the row says so (review on #91).
-    const inUse = claude ? lastSaved.claudeModel : modelSelect.value;
-    const claudeActive = lastSaved.modelServer === 'claude';
+    // In use only when the saved settings explain with this server and this
+    // model; saved as the server's model while another server is saved, the
+    // row says so (review on #91).
+    const inUse = claude ? lastSaved.claudeModel : lastSaved.model;
+    const active = claude ? lastSaved.modelServer === 'claude' : lastSaved.modelServer === 'ollama';
     const seconds = (ms: number | undefined) =>
       ms === undefined ? '–' : `${(ms / 1000).toFixed(1)} s`;
     const rows = rankResults(results).map((result) => {
@@ -764,9 +770,10 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
         }
         const action = doc.createElement('td');
         if (result.model === inUse) {
-          action.textContent = !claude || claudeActive ? 'In use' : "Claude's model";
-          if (claude && !claudeActive) {
-            action.title = 'Explanations use this once Model server on Claude is saved.';
+          const server = claude ? 'Claude' : 'Ollama';
+          action.textContent = active ? 'In use' : `${server}'s model`;
+          if (!active) {
+            action.title = `Explanations use this once Model server on ${server} is saved.`;
           }
         } else {
           const use = doc.createElement('button');
@@ -802,19 +809,22 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       speedStatus.textContent = `Could not switch to ${label}: ${errorMessage(error)}`;
       return;
     }
-    afterPartialSave(saved);
+    // The form first, so the baseline is compared with what it now shows (review on #91).
     claudeModelSelect.value = model;
     showClaudeAbout();
+    afterPartialSave(saved);
     // Only Claude's model was saved: say whether explanations use it yet (review on #91).
-    speedStatus.textContent =
-      saved.modelServer === 'claude'
-        ? `Now explaining with ${label}. Saved.`
-        : `Saved ${label} as Claude's model. Explanations still use ${serverName(saved.modelServer)} until you save Model server as Claude.`;
+    waitingForServer = saved.modelServer !== 'claude';
+    speedStatus.textContent = waitingForServer
+      ? `Saved ${label} as Claude's model. Explanations still use ${serverName(saved.modelServer)} until you save Model server as Claude.`
+      : `Now explaining with ${label}. Saved.`;
     showResults(lastResults);
   }
 
   // After Use this model saved one field (review on #91): that is the saved
   // baseline now, and the form's other changes stay unsaved.
+  // Whether the Speed test's status says a model waits for its server to be saved.
+  let waitingForServer = false;
   function afterPartialSave(saved: Settings): void {
     lastSaved = saved;
     if (formMatchesSaved()) showSaveStatus(SAVED_TEXT);
@@ -835,12 +845,12 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     if (![...modelSelect.options].some((o) => o.value === model)) {
       modelSelect.append(new Option(model, model));
     }
-    afterPartialSave(saved);
     modelSelect.value = model;
-    speedStatus.textContent =
-      saved.modelServer === 'ollama'
-        ? `Now using ${model}. Saved.`
-        : `Saved ${model} as the Ollama model. Explanations still use ${serverName(saved.modelServer)} until you save Model server as Ollama.`;
+    afterPartialSave(saved);
+    waitingForServer = saved.modelServer !== 'ollama';
+    speedStatus.textContent = waitingForServer
+      ? `Saved ${model} as the Ollama model. Explanations still use ${serverName(saved.modelServer)} until you save Model server as Ollama.`
+      : `Now using ${model}. Saved.`;
     showResults(lastResults);
     showMeasurements();
     if (saved.keepAliveMinutes > 0) {

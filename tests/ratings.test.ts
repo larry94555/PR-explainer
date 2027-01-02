@@ -316,6 +316,18 @@ describe('how often answers were liked (PR 11.12)', () => {
     expect(likedShare(legacy, 'haiku', undefined, 'claude')).toEqual({ liked: 0, total: 0 });
     expect(likedShare(legacy, 'haiku')).toEqual({ liked: 1, total: 2 });
     expect(ratingCounts({ model: 'claude-opus-5-6' }, 'opus', 'claude')).toBe(true);
+    // No older rating counts for both: a full Claude name is Claude's alone, even
+    // against a local model of that name (review on #91).
+    expect(ratingCounts({ model: 'claude-haiku-5-5' }, 'claude-haiku-5-5', 'local')).toBe(false);
+    expect(ratingCounts({ model: 'claude-haiku-5-5' }, 'claude-haiku-5-5:latest')).toBe(false);
+    expect(ratingCounts({ model: 'claude-haiku-5-5' }, 'haiku', 'claude')).toBe(true);
+    // A local model with that name still gets the ratings that say they are local.
+    expect(ratingCounts({ model: 'claude-haiku-5-5', server: 'local' }, 'claude-haiku-5-5')).toBe(
+      true,
+    );
+    expect(ratingCounts({ model: 'claude-haiku-5-5', server: 'local' }, 'haiku', 'claude')).toBe(
+      false,
+    );
   });
 
   it('keeps where an answer came from, and only the two places it knows', () => {

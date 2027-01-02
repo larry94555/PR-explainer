@@ -2758,6 +2758,61 @@ describe('options page Claude (PR 12.3)', () => {
       );
     });
 
+    it('shows nothing unsaved after Use this model from a clean form (review on #91)', async () => {
+      const { deps } = setup();
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      expect(text('save-top-status')).toBe('');
+      $<HTMLTableElement>('speed-results').tBodies[0]!.rows[1]!.querySelector('button')!.click();
+      await flush();
+      expect($<HTMLSelectElement>('claudeModel').value).toBe('sonnet');
+      expect(text('save-top-status')).toBe('Saved.');
+    });
+
+    it('marks the model In use once Model server is saved as Claude (review on #91)', async () => {
+      const claude = timedClaude();
+      const deps = {
+        ...fakeDeps(fakeClient(), SAVED, [], [], claude.client, true),
+        now: claude.now,
+      };
+      const page = await initOptionsPage(document, deps);
+      await pick('claude');
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      $<HTMLTableElement>('speed-results').tBodies[0]!.rows[1]!.querySelector('button')!.click();
+      await flush();
+      expect(rows().map((r) => r[4])).toEqual([
+        'Use this model',
+        "Claude's model",
+        'Use this model',
+      ]);
+
+      await page.save();
+      expect(rows().map((r) => r[4])).toEqual(['Use this model', 'In use', 'Use this model']);
+      // The note that explanations still use Ollama is gone.
+      expect(text('speed-status')).toBe('');
+    });
+
+    it('marks an Ollama model by what is saved, not by the form (review on #91)', async () => {
+      let t = 0;
+      const ollama = fakeClient({
+        chat: vi.fn(async (_messages, options) => {
+          t += options.model === 'llama3.2:3b' ? 900 : 1800;
+          return { content: 'ok', model: options.model };
+        }),
+      });
+      // Claude is saved; the form is switched to Ollama to time its models.
+      const deps = { ...fakeDeps(ollama, ON_CLAUDE, [], [], fakeClient(), true), now: () => t };
+      const page = await initOptionsPage(document, deps);
+      await pick('ollama');
+      await page.speedTest();
+      // Only the coding model is timed; it is Ollama's saved model, but Claude is the saved server.
+      expect(rows().map((r) => [r[0]!.replace(/Fastest.*/, ''), r[5]])).toEqual([
+        ['qwen2.5-coder:7b', "Ollama's model"],
+      ]);
+    });
+
     it('clears Unsaved changes when Use this model saved the only change', async () => {
       const { deps } = setup();
       const page = await initOptionsPage(document, deps);

@@ -207,7 +207,8 @@ export function isClaudeVersionOf(name: string, alias: string): boolean {
  * then could be a local model, so it is left out.
  *
  * For a local model, ratings of Claude answers never count, and the rest go
- * by name, as before.
+ * by name, as before, except that an older rating with a full Claude name is
+ * Claude's alone, so no rating counts for both (review on #91).
  */
 export function ratingCounts(
   rating: Pick<Rating, 'model' | 'server'>,
@@ -221,7 +222,14 @@ export function ratingCounts(
     }
     return isClaudeVersionOf(rating.model, model);
   }
-  return rating.server !== 'claude' && sameModel(rating.model, model);
+  if (rating.server === 'claude') return false;
+  if (rating.server === undefined && isClaudeName(rating.model)) return false;
+  return sameModel(rating.model, model);
+}
+
+/** Whether `name` is a full Claude model name of any alias, such as "claude-opus-5-6". */
+function isClaudeName(name: string): boolean {
+  return CLAUDE_ALIASES.some((alias) => isClaudeVersionOf(name, alias));
 }
 
 /**
