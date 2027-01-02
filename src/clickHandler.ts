@@ -29,6 +29,7 @@ import { contextFromHunk, DEFAULT_CONTEXT, formatContext } from './lineContext';
 import type { Explanation } from './explain/parseExplanation';
 import type { CodeSpan } from './fileContext';
 import type { LlmTimings } from './llm/types';
+import type { AnsweredBy } from './popup/answeredBy';
 import type { ExplainStream } from './messaging/client';
 import type { Popup, PopupAnchor, PopupOptions } from './popup/popup';
 import { createClickTrace, type ClickTrace } from './trace/clickTrace';
@@ -564,8 +565,9 @@ export function explainInPopup(
   let trace = firstTrace ?? createClickTrace();
   const report = (timing: Omit<ExplainTiming, 'elapsedMs' | 'firstChunkMs'>) =>
     deps.onTiming?.({ elapsedMs: popup.elapsedMs, ...timing, firstChunkMs });
-  // The explanation the popup shows, for Ask a question.
+  // The explanation the popup shows, for Ask a question, and its model.
   let explanation: Explanation | undefined;
+  let answeredBy: AnsweredBy | undefined;
   let regenerated = false;
   // What a rating says about the answer shown (PR 11.11): never its text.
   let rated: Omit<RatingUpdate, 'rating' | 'ratedAt'> | undefined;
@@ -599,7 +601,16 @@ export function explainInPopup(
     // explanation is shown.
     ...(openChat && {
       onAsk: () => {
-        if (explanation) openChat({ context: text, explanation, subject, regenerated, anchor });
+        if (explanation) {
+          openChat({
+            context: text,
+            explanation,
+            ...(answeredBy && { answeredBy }),
+            subject,
+            regenerated,
+            anchor,
+          });
+        }
       },
     }),
   });
@@ -624,6 +635,7 @@ export function explainInPopup(
   const ask = (fresh: boolean): ExplainStream => {
     firstChunkMs = undefined;
     explanation = undefined;
+    answeredBy = undefined;
     rated = undefined;
     regenerated = fresh;
     let reply = '';
@@ -646,8 +658,9 @@ export function explainInPopup(
         requestTrace.addWorker(result.trace);
         if (result.status === 'done') {
           explanation = result.explanation;
+          answeredBy = { model: result.model, ...(result.sentTo && { sentTo: result.sentTo }) };
           rated = ratingOf(result, popup.elapsedMs);
-          popup.showExplanation(result.explanation, result.model, result.cached);
+          popup.showExplanation(result.explanation, result.model, result.cached, result.sentTo);
         } else {
           // Ollama is not running and Chrome's built-in model is ready (PR 11.13).
           const useBuiltIn = deps.useBuiltInModel;

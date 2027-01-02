@@ -31,6 +31,7 @@ import {
   type ListedExplanation,
 } from './explainCache';
 import type { Explanation } from './parseExplanation';
+import { readSentTo } from '../llm/sentTo';
 
 export const DB_NAME = 'pr-explainer';
 export const DB_VERSION = 1;
@@ -130,6 +131,7 @@ const pick = ({
   savedAt,
   prefetched,
   kind,
+  sentTo,
 }: CachedExplanation): CachedExplanation => ({
   explanation: { what: explanation.what, why: explanation.why, concerns: explanation.concerns },
   model,
@@ -137,6 +139,7 @@ const pick = ({
   savedAt,
   ...(prefetched === true && { prefetched }),
   ...cachedKind(kind),
+  ...readSentTo(sentTo),
 });
 
 /** An IDBRequest as a promise. */

@@ -89,11 +89,11 @@ function fakePopup(anchor: PopupAnchor, hooks: PopupHooks) {
       state = 'streaming';
       calls.push(`partial:${markdown}`);
     },
-    showExplanation: (explanation, model, cached) => {
+    showExplanation: (explanation, model, cached, sentTo) => {
       if (finished()) return;
       state = 'done';
       calls.push(
-        `done:${model}:${explanation.what}${cached ? ` (cached ${cached.elapsedMs})` : ''}`,
+        `done:${model}:${explanation.what}${cached ? ` (cached ${cached.elapsedMs})` : ''}${sentTo ? ` (sent to ${sentTo})` : ''}`,
       );
     },
     showError: (message, fix, action) => {
@@ -746,6 +746,8 @@ describe.each(layouts)('click handler on the $name layout', ({ file, code, heade
     expect(openChat).toHaveBeenCalledWith({
       context: env.contexts[1],
       explanation: DONE.explanation,
+      // The explanation's model, for the chat's header (PR 12.4).
+      answeredBy: { model: DONE.model },
       subject: {
         filePath: 'docs/roadmap.md',
         startLine: 44,
@@ -763,6 +765,24 @@ describe.each(layouts)('click handler on the $name layout', ({ file, code, heade
     env.popups[1]!.hooks.onAsk!();
     expect(openChat).toHaveBeenLastCalledWith(
       expect.objectContaining({ explanation: DONE.explanation, regenerated: true }),
+    );
+  });
+
+  it('passes a Claude answer on as sent to Anthropic, to the popup and the chat (PR 12.4)', async () => {
+    const claude: ExplainResult = { ...DONE, model: 'claude-haiku-5-5', sentTo: 'anthropic' };
+    env = setup(() => Promise.resolve(claude));
+    const openChat = vi.fn();
+    env.deps.openChat = openChat;
+    click(code('R44'));
+    await flush();
+    expect(env.popups[0]!.calls.at(-1)).toBe(
+      `done:claude-haiku-5-5:${DONE.explanation.what} (sent to anthropic)`,
+    );
+    env.popups[0]!.hooks.onAsk!();
+    expect(openChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        answeredBy: { model: 'claude-haiku-5-5', sentTo: 'anthropic' },
+      }),
     );
   });
 

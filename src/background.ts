@@ -287,6 +287,8 @@ const backgroundPause = createBackgroundPause({
 const followClaudePause = async () => {
   const settings = await workerSettings();
   explainQueue.setPaused(!backgroundAllowed(settings, 'background'), 'claude');
+  // The toolbar button's tooltip says code is sent to Anthropic (PR 12.4).
+  void toolbar.showClaude(settings.modelServer === 'claude');
 };
 void followClaudePause();
 chrome.storage.onChanged.addListener((changes, areaName) => {

@@ -35,6 +35,10 @@ export const POPUP_STYLE = `
     border-bottom: 1px solid var(--pe-border);
   }
   .title { font-weight: 600; white-space: nowrap; }
+  /* A Claude answer (PR 12.4): a second row of the header, so it stays in view. */
+  .header { flex-wrap: wrap; row-gap: 2px; }
+  .answered-by { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pe-muted); font-size: 12px; }
+  .answered-by[hidden] { display: none; }
   /* The buttons keep their size; the model's name gives way first. */
   .header > button { flex-shrink: 0; }
   /* One line, cut short with … when the header is full; the whole name is its tooltip. */

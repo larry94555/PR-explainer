@@ -72,7 +72,7 @@ On `chrome://extensions`, check the **PR Explainer** card:
 - It shows the name **PR Explainer**, version **0.1.0**, and the blue icon.
 - Its switch is **on** (blue).
 - There is **no red "Errors" button** on the card. If there is one, click it to see the error (see Troubleshooting below).
-- Clicking **Details** shows the description "Explains code in GitHub pull requests using a local LLM."
+- Clicking **Details** shows the description "Explains code in GitHub pull requests using a local LLM, or Claude through your own subscription if you pick it."
 
 Then check that it runs on GitHub (needs the code from roadmap PR 1.3 or later):
 
@@ -82,6 +82,27 @@ Then check that it runs on GitHub (needs the code from roadmap PR 1.3 or later):
 4. Open an issue page instead (for example from the repo's **Issues** tab). The badge does not appear there.
 
 If you want more proof (roadmap PR 1.4 or later), open the service worker's console: on `chrome://extensions`, click the blue **service worker** link on the PR Explainer card. A DevTools window opens. Its **Console** tab shows `[PR Explainer] service worker started`. The console only shows messages from the moment it opens, so keep it open and reload the PR tab: `[PR Explainer] ping received` then appears.
+
+## Optional: use Claude through your subscription
+
+By default the extension uses Ollama on your laptop. If you have a personal Claude Pro or Max plan, it can use Claude Opus, Sonnet or Haiku instead (roadmap PR 12.3 or later). **With Claude, the code you click and your chat questions are sent to Anthropic**; see [PRIVACY.md](../PRIVACY.md#when-you-pick-claude). It works only with a personal plan, on a computer whose Claude Code your organization does not manage.
+
+1. Install [Claude Code](https://code.claude.com/docs/en/setup) if you have not, then sign in with your Claude account (not a Console account):
+
+   ```sh
+   claude auth login
+   ```
+
+2. In the repo folder, register the helper that lets the extension talk to your Claude Code:
+
+   ```sh
+   npm run helper:install
+   ```
+
+   It prints where it registered the helper and the extension ID it allows. Run it again after moving the repo folder. `npm run helper:uninstall` removes it.
+
+3. Reload the extension at `chrome://extensions`, open its settings (**Details**, then **Extension options**), and set **Model server** to **Claude (your subscription)**. Read the notice about code leaving the laptop and press **Use Claude**. The page then says whether Claude Code is ready, and what to do if it is not.
+4. Click a line on a PR. The popup's header says, for example, **Claude Haiku · sent to Anthropic**, and the toolbar button's tooltip starts with **Using Claude: code you click is sent to Anthropic**. Set **Model server** back to **Ollama** to keep code on the laptop again.
 
 ## Trying a different PR, or new commits on the same PR
 

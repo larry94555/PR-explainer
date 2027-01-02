@@ -5,7 +5,9 @@
 //
 // The header names the file and lines being discussed (setSubject changes
 // them when the user moves on to other code, PR 5.4), and a note in the list
-// (addNote) marks where that happened. A New chat button (onNewChat) lets the
+// (addNote) marks where that happened. Under the header, a line names the
+// model of the newest answer, with "· sent to Anthropic" for Claude (PR 12.4,
+// setAnsweredBy), and what was sent in its tooltip. A New chat button (onNewChat) lets the
 // caller start the conversation over. Questions are shown as
 // plain text; answers are untrusted model output and are rendered with
 // renderMarkdown, which never parses HTML. Enter sends, Shift+Enter starts a
@@ -48,6 +50,12 @@ import { formatElapsed, TICK_MS } from '../popup/popup';
 import { CHAT_PANEL_STYLE } from './chatPanelStyle';
 import { restoreFocus } from '../a11y';
 import { followTheme, type Theme } from '../theme';
+import {
+  answeredByLabel,
+  answeredByTitle,
+  CHAT_SENT_TITLE,
+  type AnsweredBy,
+} from '../popup/answeredBy';
 
 export const CHAT_PANEL_ID = 'pr-explainer-chat';
 
@@ -140,6 +148,12 @@ export interface ChatPanelOptions {
    * panel follows the page it is on (src/theme.ts).
    */
   theme?: Theme;
+  /**
+   * The model that wrote the newest answer (PR 12.4), named under the
+   * header, with "· sent to Anthropic" for Claude. Left out, nothing is shown
+   * until setAnsweredBy.
+   */
+  answeredBy?: AnsweredBy;
 }
 
 export interface ChatPanel {
@@ -157,6 +171,8 @@ export interface ChatPanel {
   clear(): void;
   /** Changes the file and lines named in the header. */
   setSubject(subject: ChatSubject): void;
+  /** Names the model of the newest answer under the header (PR 12.4); nothing hides it. */
+  setAnsweredBy(answeredBy?: AnsweredBy): void;
   /**
    * While busy (an answer is being written), Send and Enter do nothing and
    * Stop shows. Turning it on starts the timer under the newest answer, and
@@ -236,6 +252,19 @@ export function openChatPanel(options: ChatPanelOptions, doc: Document = documen
     );
   };
   setSubject(options.subject);
+  // The model of the newest answer (PR 12.4), under the header's row, which
+  // has no room left. Hidden until an answer names one.
+  const answeredByLine = doc.createElement('div');
+  answeredByLine.className = 'answered-by';
+  const setAnsweredBy = (next?: AnsweredBy) => {
+    const sent = next?.sentTo === 'anthropic';
+    answeredByLine.hidden = !next;
+    answeredByLine.textContent = next ? answeredByLabel(next) : '';
+    answeredByLine.title = next ? answeredByTitle(next, CHAT_SENT_TITLE) : '';
+    if (sent) answeredByLine.dataset.sentTo = 'anthropic';
+    else delete answeredByLine.dataset.sentTo;
+  };
+  setAnsweredBy(options.answeredBy);
   const newChatButton = doc.createElement('button');
   newChatButton.className = 'new-chat';
   newChatButton.type = 'button';
@@ -277,7 +306,7 @@ export function openChatPanel(options: ChatPanelOptions, doc: Document = documen
   hint.textContent = 'Enter to send · Shift+Enter for a new line';
   form.append(input, sendButton, stopButton, hint);
 
-  panel.append(header, codeBox, list, form);
+  panel.append(header, answeredByLine, codeBox, list, form);
   shadow.append(style, panel);
   doc.body.append(host);
   let stopFollowingTheme = () => {};
@@ -490,6 +519,9 @@ export function openChatPanel(options: ChatPanelOptions, doc: Document = documen
       views.length = 0;
       stopTicking();
       list.replaceChildren();
+    },
+    setAnsweredBy(next) {
+      if (open) setAnsweredBy(next);
     },
     setSubject(next) {
       if (open) setSubject(next);

@@ -2,7 +2,7 @@
   "name": "pr-explainer",
   "version": "0.1.0",
   "private": true,
-  "description": "Chrome extension that explains GitHub PR code using a local LLM",
+  "description": "Chrome extension that explains GitHub PR code using a local LLM, or Claude through your own subscription",
   "type": "module",
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"

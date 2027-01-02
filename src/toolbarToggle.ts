@@ -12,11 +12,15 @@
 // and click-to-explain is on, every tab shows "⏸" instead, with the reason
 // in its tooltip (showPaused).
 //
+// While Claude is picked (PR 12.4), every tooltip starts with "Using Claude:
+// code you click is sent to Anthropic" (showClaude), whatever the icon shows.
+//
 // Runs in the service worker. Chrome and storage are passed in so the tests
 // can use fakes.
 
 import type { LocalStorageLike } from './enabledState';
 import type { AheadProgress } from './explainAhead';
+import { TOOLBAR_CLAUDE_TITLE } from './llm/sentTo';
 
 // Copies of the key and default in src/enabledState.ts (the content script
 // cannot share code with this entry). toggle.test.ts checks they match.
@@ -95,6 +99,11 @@ export function pausedBadge(enabled: boolean): ActionBadge {
   return { text: '⏸', color: PAUSED_COLOR, title: `${PAUSED_TITLE}\n${actionBadge(true).title}` };
 }
 
+/** `badge` with the Claude line (PR 12.4) at the top of its tooltip. */
+export function withClaude(badge: ActionBadge): ActionBadge {
+  return { ...badge, title: `${TOOLBAR_CLAUDE_TITLE}\n${badge.title}` };
+}
+
 async function draw(action: ActionLike, badge: ActionBadge, tabId?: number): Promise<void> {
   const tab = tabId === undefined ? {} : { tabId };
   await Promise.all([
@@ -140,6 +149,11 @@ export function setupToolbarToggle(deps: { action: ActionLike; storage: LocalSto
    * tab, over Whole PR's progress.
    */
   showPaused(paused: boolean): Promise<void>;
+  /**
+   * Shows or clears the Claude line (PR 12.4) in the tooltip, for every
+   * tab: on while Model server is Claude and its notice was accepted here.
+   */
+  showClaude(using: boolean): Promise<void>;
   /** Forgets a closed tab. */
   forgetTab(tabId: number): void;
 } {
@@ -156,17 +170,22 @@ export function setupToolbarToggle(deps: { action: ActionLike; storage: LocalSto
   const tabs = new Map<number, AheadProgress | null>();
   // Background work paused on battery (PR 11.3): shown over everything else.
   let paused = false;
+  // Claude picked (PR 12.4): every tooltip says code is sent to Anthropic.
+  let claude = false;
+  const look = (badge: ActionBadge) => (claude ? withClaude(badge) : badge);
   const drawAll = (enabled: boolean) =>
-    draw(action, paused ? pausedBadge(enabled) : actionBadge(enabled));
+    draw(action, look(paused ? pausedBadge(enabled) : actionBadge(enabled)));
   const drawTab = (tabId: number, enabled: boolean) => {
     const progress = tabs.get(tabId);
     return draw(
       action,
-      paused
-        ? pausedBadge(enabled)
-        : progress
-          ? progressBadge(progress, enabled)
-          : actionBadge(enabled),
+      look(
+        paused
+          ? pausedBadge(enabled)
+          : progress
+            ? progressBadge(progress, enabled)
+            : actionBadge(enabled),
+      ),
       tabId,
     ).catch(() => {
       // The tab has closed.
@@ -199,6 +218,16 @@ export function setupToolbarToggle(deps: { action: ActionLike; storage: LocalSto
       run(async () => {
         if (value === paused) return;
         paused = value;
+        const enabled = await readEnabled(storage);
+        await drawAll(enabled);
+        await Promise.all([...tabs.keys()].map((tabId) => drawTab(tabId, enabled)));
+      });
+      return queue;
+    },
+    showClaude: (using) => {
+      run(async () => {
+        if (using === claude) return;
+        claude = using;
         const enabled = await readEnabled(storage);
         await drawAll(enabled);
         await Promise.all([...tabs.keys()].map((tabId) => drawTab(tabId, enabled)));

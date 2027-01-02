@@ -14,6 +14,7 @@
 
 import type { ChatRole, ChatSubject } from './chatPanel';
 import type { Theme } from '../theme';
+import type { AnsweredBy } from '../popup/answeredBy';
 
 // Each side keeps its own copy of the name; this type makes TypeScript check they match.
 export type SidePanelPortName = 'pr-explainer:sidepanel';
@@ -41,6 +42,8 @@ export interface SidePanelChat {
   busy: boolean;
   streamAnswers: boolean;
   theme: Theme;
+  /** The model of the newest answer, and where it was sent (PR 12.4). */
+  answeredBy?: AnsweredBy;
 }
 
 /** From the page to the side panel. */
@@ -54,6 +57,7 @@ export type SidePanelUpdate =
   | { type: 'note'; text: string }
   | { type: 'clear' }
   | { type: 'subject'; subject: ChatSubject }
+  | { type: 'answeredBy'; answeredBy?: AnsweredBy }
   | { type: 'busy'; busy: boolean }
   | { type: 'theme'; theme: Theme }
   | { type: 'focus' };

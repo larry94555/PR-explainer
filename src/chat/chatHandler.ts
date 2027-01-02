@@ -25,6 +25,7 @@
 import { thinkOption, type ContextSizer, type ThinkingCheck } from '../llm/contextSize';
 import { describeLlmError, llmErrorKind, type Platform } from '../llm/describeLlmError';
 import type { LoadedWindowMemory } from '../llm/loadedWindow';
+import { sentToOf, type SentTo } from '../llm/sentTo';
 import type { ChatMessage, LlmClient, LlmErrorKind } from '../llm/types';
 import { createRoundTripLog, type RoundTripLog, type RoundTripSink } from '../net/roundTrips';
 import { chatResponseTokens, chatSettings, type Settings } from '../settings';
@@ -35,7 +36,13 @@ export interface ChatPayload {
 }
 
 export type ChatResult =
-  | { status: 'done'; answer: string; model: string }
+  | {
+      status: 'done';
+      answer: string;
+      model: string;
+      /** Set when the question was sent to Anthropic (PR 12.4). */
+      sentTo?: SentTo;
+    }
   | {
       status: 'failed';
       message: string;
@@ -123,7 +130,7 @@ export function createChatHandler(deps: ChatDeps) {
       }
       // Without a window the server used its own, which is not known here.
       windowTicket?.done();
-      return { status: 'done', answer, model: next.value.model };
+      return { status: 'done', answer, model: next.value.model, ...sentToOf(settings) };
     } catch (error) {
       windowTicket?.failed();
       const { message, fix } = describeLlmError(error, {

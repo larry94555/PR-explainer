@@ -433,6 +433,59 @@ describe('chat across lines (PR 5.4)', () => {
     expect(last().messages).toHaveLength(4);
   });
 
+  describe('the model under the header (PR 12.4)', () => {
+    const answeredBy = () => root().querySelector<HTMLElement>('.answered-by')!;
+    const CLAUDE_SEED: ChatSeed = {
+      ...SEED,
+      answeredBy: { model: 'claude-haiku-5-5', sentTo: 'anthropic' },
+    };
+
+    it("names the explanation's model at first, with sent to Anthropic for Claude", () => {
+      setup(new ChatSession(CLAUDE_SEED));
+      expect(answeredBy().hidden).toBe(false);
+      expect(answeredBy().textContent).toBe('Claude Haiku · sent to Anthropic');
+    });
+
+    it("names each answer's model, and says when one went to Anthropic", async () => {
+      const { last } = setup(new ChatSession({ ...SEED, answeredBy: { model: MODEL } }));
+      expect(answeredBy().textContent).toBe(MODEL);
+      send('What does this do?');
+      last().resolve({
+        status: 'done',
+        answer: 'It lists local hosts.',
+        model: 'claude-sonnet-5-6',
+        sentTo: 'anthropic',
+      });
+      await flush();
+      expect(answeredBy().textContent).toBe('Claude Sonnet · sent to Anthropic');
+      expect(answeredBy().title).toContain('your question');
+
+      // Model server back on Ollama: the next answer is not labelled.
+      send('And then?');
+      last().resolve({ status: 'done', answer: 'Then it returns.', model: MODEL });
+      await flush();
+      expect(answeredBy().textContent).toBe(MODEL);
+      expect(answeredBy().dataset.sentTo).toBeUndefined();
+    });
+
+    it('keeps it when the chat is reopened, and New chat goes back to the explanation', async () => {
+      const { panel, session, last } = setup(new ChatSession(CLAUDE_SEED));
+      send('What does this do?');
+      last().resolve({ status: 'done', answer: 'It lists local hosts.', model: MODEL });
+      await flush();
+      panel.close();
+      setup(session);
+      expect(answeredBy().textContent).toBe(MODEL);
+      root().querySelector<HTMLButtonElement>('.new-chat')!.click();
+      expect(answeredBy().textContent).toBe('Claude Haiku · sent to Anthropic');
+    });
+
+    it('is hidden before any model is known', () => {
+      setup();
+      expect(answeredBy().hidden).toBe(true);
+    });
+  });
+
   it('reopening the chat names the code it moved on to in the header', () => {
     const { panel, session } = setup();
     panel.addCode(OTHER, OTHER_SUBJECT);

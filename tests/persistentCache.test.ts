@@ -88,6 +88,20 @@ describe('saved answers (PR 10.9)', () => {
     expect(await later.get('j')).toEqual(answer('y'));
   });
 
+  it('keeps that an answer was sent to Anthropic (PR 12.4), and drops a place it does not know', async () => {
+    const env = setup();
+    const { cache } = env.start();
+    await cache.set('k', { ...answer('x'), sentTo: 'anthropic' }, 'o/r#1');
+    await cache.set(
+      'j',
+      { ...answer('y'), sentTo: 'elsewhere' } as unknown as CachedExplanation,
+      'o/r#1',
+    );
+    const later = env.start().cache;
+    expect(await later.get('k')).toEqual({ ...answer('x'), sentTo: 'anthropic' });
+    expect(await later.get('j')).toEqual(answer('y'));
+  });
+
   it('keeps Prefetched, and only the fields the popup needs', async () => {
     const env = setup();
     const { cache } = env.start();

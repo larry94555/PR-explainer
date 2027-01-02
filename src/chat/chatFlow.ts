@@ -11,7 +11,10 @@
 //   any text records nothing.
 // - A failed request shows the message and fix in the panel and records
 //   nothing, so the user can just ask again.
-// In every case the panel is ready for the next question.
+// In every case the panel is ready for the next question. The line under the
+// header names the model of the newest answer, the explanation's at first,
+// with "· sent to Anthropic" for Claude (PR 12.4); the session keeps it, so a
+// reopened chat says it too.
 //
 // While the panel is open, clicking other code adds it to the conversation
 // (addCode, PR 5.4): the header names it, a "Now looking at …" note marks the
@@ -161,6 +164,11 @@ export function startChat(
         if (result.status === 'failed') {
           turn.view.showError(result.message, result.fix);
         } else if (session.addTurn(question, result.answer)) {
+          session.answeredBy = {
+            model: result.model,
+            ...(result.sentTo && { sentTo: result.sentTo }),
+          };
+          panel.setAnsweredBy(session.answeredBy);
           turn.view.update(result.answer);
         } else {
           turn.view.showError(EMPTY_ANSWER.message, EMPTY_ANSWER.fix);
@@ -206,6 +214,7 @@ export function startChat(
       else panel.addMessage(message.role, message.text);
     }
     panel.setSubject(subject);
+    panel.setAnsweredBy(session.answeredBy);
     panel.focus();
   };
 
@@ -214,6 +223,7 @@ export function startChat(
   const panel = deps.openPanel({
     subject: codes.at(-1)?.subject ?? subject,
     messages: panelMessages(session),
+    ...(session.answeredBy && { answeredBy: session.answeredBy }),
     onSend: send,
     onStop: stop,
     onNewChat: newChat,

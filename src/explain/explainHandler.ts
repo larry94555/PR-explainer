@@ -67,6 +67,7 @@ import { describeLlmError, llmErrorKind, type Platform } from '../llm/describeLl
 import { createRoundTripLog, type RoundTripLog, type RoundTripSink } from '../net/roundTrips';
 import type { LoadedWindowMemory } from '../llm/loadedWindow';
 import { chooseNumCtx } from '../llm/numCtx';
+import { readSentTo, sentToOf, type SentTo } from '../llm/sentTo';
 import type { ChatMessage, LlmClient, LlmErrorKind, LlmTimings } from '../llm/types';
 import { backgroundAllowed, CLAUDE_BACKGROUND_OFF, type Settings } from '../settings';
 import { cachedKind, explainCacheKey, type CachedKind, type ExplainCache } from './explainCache';
@@ -169,6 +170,8 @@ export type ExplainResult =
       status: 'done';
       explanation: Explanation;
       model: string;
+      /** Set when the code was sent to Anthropic (PR 12.4): a Claude answer, fresh or cached. */
+      sentTo?: SentTo;
       cached?: CachedInfo;
       /**
        * The answer's cache key (PR 11.11), so a rating can name the answer
@@ -454,6 +457,7 @@ export function createExplainHandler(deps: ExplainDeps) {
           status: 'done',
           explanation: hit.explanation,
           model: hit.model,
+          ...readSentTo(hit.sentTo),
           cached: {
             elapsedMs: hit.elapsedMs,
             savedAt: hit.savedAt,
@@ -556,6 +560,7 @@ export function createExplainHandler(deps: ExplainDeps) {
                 savedAt: now(),
                 ...(payload.cause === 'ahead' && { prefetched: true }),
                 kind: cause,
+                ...sentToOf(settings),
               },
               payload.pr,
             )
@@ -566,6 +571,7 @@ export function createExplainHandler(deps: ExplainDeps) {
         status: 'done',
         explanation,
         model,
+        ...sentToOf(settings),
         ...(cache && key && { key }),
         ...(prompt && { prompt }),
         ...(timings && { timings }),

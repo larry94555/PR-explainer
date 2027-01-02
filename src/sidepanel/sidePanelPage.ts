@@ -26,6 +26,7 @@ import type {
 } from '../chat/sidePanelProtocol';
 import type { PortLike } from '../messaging/protocol';
 import type { Theme } from '../theme';
+import { readAnsweredBy } from '../popup/answeredBy';
 
 const PORT_NAME: SidePanelPortName = 'pr-explainer:sidepanel';
 
@@ -134,6 +135,7 @@ export function createSidePanelPage(
     panel = openChatPanel(
       {
         subject: update.subject,
+        ...readAnsweredBy(update.answeredBy),
         messages: update.entries.map((entry) =>
           entry.kind === 'note'
             ? { role: 'note' as const, text: entry.text }
@@ -200,6 +202,9 @@ export function createSidePanelPage(
         return;
       case 'subject':
         panel.setSubject(update.subject);
+        return;
+      case 'answeredBy':
+        panel.setAnsweredBy(readAnsweredBy(update.answeredBy).answeredBy);
         return;
       case 'busy':
         panel.setBusy(update.busy);

@@ -26,6 +26,7 @@ import type { PortLike, PortRuntime } from '../messaging/protocol';
 import type { SyncStorageLike } from '../prefetch';
 import { trackSyncValue } from '../syncFlag';
 import type { Theme } from '../theme';
+import type { AnsweredBy } from '../popup/answeredBy';
 import type {
   ChatMessageView,
   ChatPanel,
@@ -194,6 +195,7 @@ export function createSidePanelLink(deps: SidePanelLinkDeps): SidePanelLink {
     let isOpen = true;
     let busy = false;
     let subject: ChatSubject = options.subject;
+    let answeredBy: AnsweredBy | undefined = options.answeredBy;
     let entries: SidePanelEntry[] = [];
     let nextId = 0;
     const views: ChatMessageView[] = [];
@@ -272,6 +274,11 @@ export function createSidePanelLink(deps: SidePanelLinkDeps): SidePanelLink {
         subject = next;
         post({ type: 'subject', subject: next });
       },
+      setAnsweredBy(next) {
+        if (!isOpen) return;
+        answeredBy = next;
+        post({ type: 'answeredBy', ...(next && { answeredBy: next }) });
+      },
       setBusy(next) {
         busy = next;
         if (isOpen) post({ type: 'busy', busy: next });
@@ -293,6 +300,7 @@ export function createSidePanelLink(deps: SidePanelLinkDeps): SidePanelLink {
           type: 'chat',
           opened,
           subject,
+          ...(answeredBy && { answeredBy }),
           entries: entries.map((entry) => ({ ...entry })),
           busy,
           streamAnswers: options.streamAnswers === true,

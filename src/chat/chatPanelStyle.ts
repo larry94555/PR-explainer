@@ -53,6 +53,19 @@ export const CHAT_PANEL_STYLE = `
   }
   .subject .file { overflow: hidden; text-overflow: ellipsis; }
   .subject .lines { flex: none; }
+  /* The model of the newest answer (PR 12.4), under the header. */
+  .answered-by {
+    flex: none;
+    padding: 2px 12px;
+    background: var(--pe-subtle-bg);
+    border-bottom: 1px solid var(--pe-border);
+    color: var(--pe-muted);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .answered-by[hidden] { display: none; }
   /* The clicked code (PR 11.14): line numbers in a gutter, long lines scroll. */
   .subject-code {
     flex: none;

@@ -530,6 +530,71 @@ describe('explain handler', () => {
       expect(client.chatStream).toHaveBeenCalledTimes(2);
     });
 
+    it('marks a Claude answer as sent to Anthropic, and the cache keeps it with the answer (PR 12.4)', async () => {
+      const store = new Map<string, unknown>();
+      const { client } = setup(streamOf(DONE, undefined, 'claude-haiku-5-5'));
+      let settings: Settings = { ...SETTINGS, modelServer: 'claude', model: 'haiku' };
+      const handler = createExplainHandler({
+        getSettings: async () => settings,
+        createClient: () => client,
+        platform: 'other',
+        cache: {
+          get: async (key) => (store.get(key) as never) ?? null,
+          set: async (key, value) => void store.set(key, value),
+          list: async () => [],
+          lastUsed: async (key) => (store.has(key) ? 0 : null),
+          remove: async (key) => void store.delete(key),
+          clear: async () => store.clear(),
+        },
+      });
+      const ask = () => handler({ context: SAMPLE_CONTEXT, pr: 'o/r#1' });
+      const fresh = await ask();
+      expect(fresh).toMatchObject({ status: 'done', sentTo: 'anthropic' });
+      expect([...store.values()]).toEqual([expect.objectContaining({ sentTo: 'anthropic' })]);
+      const cached = await ask();
+      expect(cached).toMatchObject({ status: 'done', sentTo: 'anthropic', cached: {} });
+
+      // Back on Ollama: a new answer written on the laptop, not labelled.
+      settings = { ...settings, modelServer: 'ollama', model: 'qwen2.5-coder:7b' };
+      const local = await ask();
+      expect(local.status === 'done' && local.cached).toBeFalsy();
+      expect(local).not.toHaveProperty('sentTo');
+      expect([...store.values()].filter((v) => !(v as { sentTo?: string }).sentTo)).toHaveLength(1);
+
+      // The Claude answer is still labelled when it is shown again.
+      settings = { ...settings, modelServer: 'claude', model: 'haiku' };
+      expect(await ask()).toMatchObject({ sentTo: 'anthropic', cached: {} });
+    });
+
+    it("takes a cached answer's label from the answer, not from the settings (PR 12.4)", async () => {
+      const { client } = setup(streamOf(DONE));
+      const saved = {
+        explanation: { what: 'W', why: 'Y', concerns: 'C' },
+        model: 'claude-haiku-5-5',
+        elapsedMs: 1,
+        savedAt: 0,
+      };
+      const handler = (entry: object) =>
+        createExplainHandler({
+          getSettings: async () => SETTINGS,
+          createClient: () => client,
+          platform: 'other',
+          cache: {
+            get: async () => entry as never,
+            set: async () => {},
+            list: async () => [],
+            lastUsed: async () => 0,
+            remove: async () => {},
+            clear: async () => {},
+          },
+        })({ context: SAMPLE_CONTEXT, pr: 'o/r#1' });
+      expect(await handler({ ...saved, sentTo: 'anthropic' })).toMatchObject({
+        sentTo: 'anthropic',
+      });
+      expect(await handler(saved)).not.toHaveProperty('sentTo');
+      expect(await handler({ ...saved, sentTo: 'elsewhere' })).not.toHaveProperty('sentTo');
+    });
+
     it('sends a Context size the user set as it is, without asking what is loaded', async () => {
       const { handler, client } = setup(streamOf(DONE), { ...SETTINGS, contextTokens: 8192 });
       await handler({ context: SAMPLE_CONTEXT });

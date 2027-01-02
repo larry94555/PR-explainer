@@ -15,6 +15,7 @@
 import { promptBudget, thinkOption } from '../llm/contextSize';
 import { describeLlmError, llmErrorKind } from '../llm/describeLlmError';
 import { chooseNumCtx } from '../llm/numCtx';
+import { sentToOf } from '../llm/sentTo';
 import type { LlmErrorKind, LlmTimings } from '../llm/types';
 import { createRoundTripLog } from '../net/roundTrips';
 import { backgroundAllowed } from '../settings';
@@ -273,6 +274,7 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
               savedAt: now(),
               prefetched: true as const,
               kind: 'hunk' as const,
+              ...sentToOf(settings),
             };
             await cache.set(key, saved, pr).then(
               () => (statuses[i] = 'done'),

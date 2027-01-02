@@ -511,6 +511,30 @@ describe('side panel chat', () => {
     expect(session.turns).toEqual([{ question: 'Why a Set?', answer: 'Lookups are fast.' }]);
   });
 
+  it("names each answer's model, and says when it went to Anthropic (PR 12.4)", async () => {
+    const browser = fakeBrowser();
+    const page = browser.addPage(1, 'https://github.com/owner/repo/pull/1/files');
+    browser.setActive(1);
+    const sessions = new ChatSessions();
+    sessions.restart('owner/repo#1', {
+      ...SEED,
+      answeredBy: { model: 'claude-haiku-5-5', sentTo: 'anthropic' },
+    });
+    const { asked } = chatIn(page, sessions);
+    const doc = sidePanelDocument();
+    await opened(createSidePanelPage(doc, browser.sideTabs));
+    const line = () => inSidePanel(doc).root()!.querySelector<HTMLElement>('.answered-by')!;
+    // From the snapshot sent when the side panel connects.
+    expect(line().textContent).toBe('Claude Haiku · sent to Anthropic');
+
+    inSidePanel(doc).ask('Why a Set?');
+    asked[0]!.resolve({ status: 'done', answer: 'Fast lookups.', model: 'qwen2.5-coder:7b' });
+    await flush();
+    // From the update sent with the answer.
+    expect(line().textContent).toBe('qwen2.5-coder:7b');
+    expect(line().dataset.sentTo).toBeUndefined();
+  });
+
   it('passes Stop and New chat to the page, and closing the chat shows the empty text', async () => {
     const browser = fakeBrowser();
     const page = browser.addPage(1, 'https://github.com/owner/repo/pull/1');

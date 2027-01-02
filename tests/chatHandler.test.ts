@@ -68,6 +68,34 @@ describe('chat handler', () => {
     });
   });
 
+  it('marks an answer from Claude as sent to Anthropic, and no other (PR 12.4)', async () => {
+    for (const [modelServer, sent] of [
+      ['claude', true],
+      ['ollama', false],
+      ['chrome', false],
+    ] as const) {
+      const { chatStream } = setup(['A.']);
+      const handler = createChatHandler({
+        getSettings: async () => ({ ...SETTINGS, modelServer }),
+        createClient: () => ({
+          listModels: vi.fn(),
+          loadedModels: vi.fn(),
+          loadedContextTokens: vi.fn(async () => undefined),
+          runningModels: vi.fn(async () => []),
+          loadModel: vi.fn(),
+          modelContext: vi.fn(),
+          chat: vi.fn(),
+          chatStream,
+        }),
+        platform: 'windows',
+      });
+      const result = await handler({ messages: MESSAGES });
+      expect(result.status).toBe('done');
+      if (sent) expect(result).toMatchObject({ sentTo: 'anthropic' });
+      else expect(result).not.toHaveProperty('sentTo');
+    }
+  });
+
   it('sends a higher answer limit as it is (PR 8.4)', async () => {
     const { chatStream } = setup(['A.']);
     const handler = createChatHandler({

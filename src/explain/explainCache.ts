@@ -33,6 +33,7 @@
 
 import type { ChatMessage } from '../llm/types';
 import type { Explanation } from './parseExplanation';
+import { readSentTo, type SentTo } from '../llm/sentTo';
 
 /** The parts of chrome.storage.session the cache uses. */
 export interface SessionStorageLike {
@@ -61,6 +62,11 @@ export interface CachedExplanation {
    * Left out for answers saved before it existed.
    */
   kind?: CachedKind;
+  /**
+   * Set when the code was sent to Anthropic to write it (PR 12.4), so the
+   * popup says so even after Model server is back on Ollama.
+   */
+  sentTo?: SentTo;
 }
 
 /** What can write an answer to the cache (PR 11.11). */
@@ -177,6 +183,7 @@ const pick = ({
   savedAt,
   prefetched,
   kind,
+  sentTo,
 }: CachedExplanation): CachedExplanation => ({
   explanation,
   model,
@@ -184,6 +191,7 @@ const pick = ({
   savedAt,
   ...(prefetched === true && { prefetched }),
   ...cachedKind(kind),
+  ...readSentTo(sentTo),
 });
 
 /** One index row, stored as a short array so the index stays small. */

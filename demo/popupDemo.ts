@@ -437,7 +437,7 @@ function explainRow(row: Element): void {
   const popup = openPopup(row, {
     facts: factsOf(row),
     streamAnswers: streamAnswers(),
-    ...(['done', 'pressed', 'failed', 'prompt', 'file', 'short'].includes(chosen()) && {
+    ...(['done', 'pressed', 'failed', 'prompt', 'file', 'short', 'claude'].includes(chosen()) && {
       now: () => fakeTime,
     }),
     onClose: () => (status.textContent = 'Last event: closed'),
@@ -616,6 +616,12 @@ function explainRow(row: Element): void {
       // An answer from Chrome's built-in model (PR 11.13), named in the header.
       fakeTime = 1_900;
       popup.showExplanation(ONE_SENTENCE, CHROME_BUILT_IN_MODEL);
+      break;
+    case 'claude':
+      // An answer from Claude Haiku through Claude Code (PR 12.4): the header
+      // says the code was sent to Anthropic, and its tooltip what was sent.
+      fakeTime = 3_100;
+      popup.showExplanation(SAMPLE, 'claude-haiku-5-5', undefined, 'anthropic');
       break;
     case 'offer': {
       // Ollama is not running and Chrome's built-in model is ready (PR 11.13).

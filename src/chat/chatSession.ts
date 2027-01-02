@@ -15,6 +15,7 @@
 import type { Explanation, SectionKey } from '../explain/parseExplanation';
 import type { ChatSubject } from './chatPanel';
 import type { ChatMessage } from '../llm/types';
+import type { AnsweredBy } from '../popup/answeredBy';
 
 export const CHAT_SYSTEM_PROMPT = [
   'You are a senior software engineer helping a colleague review a GitHub pull request.',
@@ -40,6 +41,8 @@ export interface ChatSeed {
   context: string;
   /** The explanation shown in the popup. */
   explanation: Explanation;
+  /** The model that wrote the explanation, and where it was sent (PR 12.4). */
+  answeredBy?: AnsweredBy;
 }
 
 /** One finished question and answer. */
@@ -79,6 +82,12 @@ export class ChatSession {
   readonly context: string;
   readonly explanation: Explanation;
   #entries: ChatEntry[] = [];
+  readonly #seedAnsweredBy: AnsweredBy | undefined;
+  /**
+   * The model that wrote the newest answer, and where it was sent (PR 12.4),
+   * for the chat's header: the explanation's at first, then each answer's.
+   */
+  answeredBy: AnsweredBy | undefined;
 
   constructor(seed: ChatSeed) {
     if (typeof seed.context !== 'string' || !seed.context.trim()) {
@@ -86,6 +95,8 @@ export class ChatSession {
     }
     this.context = seed.context;
     this.explanation = { ...seed.explanation };
+    this.#seedAnsweredBy = seed.answeredBy && { ...seed.answeredBy };
+    this.answeredBy = this.#seedAnsweredBy;
   }
 
   /** The finished questions and answers, oldest first. */
@@ -127,6 +138,7 @@ export class ChatSession {
    */
   reset(): void {
     this.#entries = [];
+    this.answeredBy = this.#seedAnsweredBy;
   }
 
   /**
