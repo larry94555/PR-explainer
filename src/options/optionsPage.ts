@@ -501,11 +501,11 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       // With Claude, the hidden Ollama fields were not saved: show the saved ones again.
       if (saved.modelServer === 'claude') fillOllamaFields(saved);
       showSaveStatus(SAVED_TEXT);
-      // The Speed test's In use follows what was saved (review on #91).
-      if (waitingForServer) {
-        waitingForServer = false;
-        speedStatus.textContent = '';
-      }
+      // The Speed test's In use follows what was saved, and Use this model's
+      // note is out of date after a full save, whichever server it named;
+      // anything the test wrote since stays (review on #91).
+      if (modelNote !== null && speedStatus.textContent === modelNote) speedStatus.textContent = '';
+      modelNote = null;
       showResults(lastResults);
     } catch (error) {
       if (error instanceof SettingsValidationError) {
@@ -814,17 +814,22 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     showClaudeAbout();
     afterPartialSave(saved);
     // Only Claude's model was saved: say whether explanations use it yet (review on #91).
-    waitingForServer = saved.modelServer !== 'claude';
-    speedStatus.textContent = waitingForServer
-      ? `Saved ${label} as Claude's model. Explanations still use ${serverName(saved.modelServer)} until you save Model server as Claude.`
-      : `Now explaining with ${label}. Saved.`;
+    showModelNote(
+      saved.modelServer === 'claude'
+        ? `Now explaining with ${label}. Saved.`
+        : `Saved ${label} as Claude's model. Explanations still use ${serverName(saved.modelServer)} until you save Model server as Claude.`,
+    );
     showResults(lastResults);
   }
 
   // After Use this model saved one field (review on #91): that is the saved
   // baseline now, and the form's other changes stay unsaved.
-  // Whether the Speed test's status says a model waits for its server to be saved.
-  let waitingForServer = false;
+  // What Use this model last said in the Speed test's status, until a full Save.
+  let modelNote: string | null = null;
+  function showModelNote(text: string): void {
+    modelNote = text;
+    speedStatus.textContent = text;
+  }
   function afterPartialSave(saved: Settings): void {
     lastSaved = saved;
     if (formMatchesSaved()) showSaveStatus(SAVED_TEXT);
@@ -847,10 +852,11 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     }
     modelSelect.value = model;
     afterPartialSave(saved);
-    waitingForServer = saved.modelServer !== 'ollama';
-    speedStatus.textContent = waitingForServer
-      ? `Saved ${model} as the Ollama model. Explanations still use ${serverName(saved.modelServer)} until you save Model server as Ollama.`
-      : `Now using ${model}. Saved.`;
+    showModelNote(
+      saved.modelServer === 'ollama'
+        ? `Now using ${model}. Saved.`
+        : `Saved ${model} as the Ollama model. Explanations still use ${serverName(saved.modelServer)} until you save Model server as Ollama.`,
+    );
     showResults(lastResults);
     showMeasurements();
     if (saved.keepAliveMinutes > 0) {

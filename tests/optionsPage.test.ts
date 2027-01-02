@@ -2794,6 +2794,55 @@ describe('options page Claude (PR 12.3)', () => {
       expect(text('speed-status')).toBe('');
     });
 
+    it("clears Use this model's note when another model is saved, with Claude already saved (review on #91)", async () => {
+      const { deps } = setup();
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      $<HTMLTableElement>('speed-results').tBodies[0]!.rows[1]!.querySelector('button')!.click();
+      await flush();
+      expect(text('speed-status')).toBe('Now explaining with Claude Sonnet. Saved.');
+
+      const model = $<HTMLSelectElement>('claudeModel');
+      model.value = 'opus';
+      model.dispatchEvent(new Event('input', { bubbles: true }));
+      await page.save();
+      expect(text('speed-status')).toBe('');
+      expect(rows().map((r) => r[4])).toEqual(['Use this model', 'Use this model', 'In use']);
+    });
+
+    it("clears Ollama's Use this model note on a later Save too (review on #91)", async () => {
+      let t = 0;
+      const ollama = fakeClient({
+        listModels: vi.fn(async () => [
+          { name: 'qwen2.5-coder:7b' },
+          { name: 'qwen2.5-coder:1.5b' },
+        ]),
+        chat: vi.fn(async (_messages, options) => {
+          t += options.model === 'qwen2.5-coder:1.5b' ? 900 : 1800;
+          return { content: 'ok', model: options.model };
+        }),
+      });
+      const deps = { ...fakeDeps(ollama), now: () => t };
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      const small = [...$<HTMLTableElement>('speed-results').tBodies[0]!.rows].find((r) =>
+        r.cells[0]!.textContent!.startsWith('qwen2.5-coder:1.5b'),
+      )!;
+      small.querySelector('button')!.click();
+      await vi.waitFor(() =>
+        expect(text('speed-status')).toBe('Now using qwen2.5-coder:1.5b. Saved.'),
+      );
+
+      const select = $<HTMLSelectElement>('model');
+      select.value = 'qwen2.5-coder:7b';
+      select.dispatchEvent(new Event('input', { bubbles: true }));
+      await page.save();
+      expect(text('speed-status')).toBe('');
+      const inUse = rows().find((r) => r[5] === 'In use');
+      expect(inUse?.[0]).toBe('qwen2.5-coder:7b');
+    });
+
     it('marks an Ollama model by what is saved, not by the form (review on #91)', async () => {
       let t = 0;
       const ollama = fakeClient({
