@@ -125,6 +125,9 @@ export function statusFor(
   result: ClaudeResultLike & { sentTo?: unknown },
   usingClaude: boolean,
 ): 'claude' | 'ollama' | 'neither' {
+  // A hunk nobody answered (too big to send, or all from the cache) came
+  // from neither server (review on #90).
+  if (result.status === 'hunk' && result.model === undefined) return 'neither';
   const claude = isClaudeResult(result);
   if (claude) return usingClaude ? 'claude' : 'neither';
   return usingClaude ? 'neither' : 'ollama';

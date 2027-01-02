@@ -1,5 +1,6 @@
 import { explainJob } from '../src/explain/prefetchQueue';
 import { claudeStateOfResult, statusFor } from '../src/llm/claudeStatus';
+import { stateOfResult as ollamaStateOfResult } from '../src/llm/ollamaStatus';
 import { CLAUDE_BACKGROUND_OFF } from '../src/settings';
 import { createExplainCache, type SessionStorageLike } from '../src/explain/explainCache';
 import { createExplainHandler, type ExplainDeps } from '../src/explain/explainHandler';
@@ -315,7 +316,7 @@ describe('background work with Claude (review on #88)', () => {
     expect((await run(ahead, 'on-screen', true)).sent).toBe(true);
   });
 
-  it('says nothing about Claude for a hunk too big to send: no model, not sent (review on #90)', async () => {
+  it('says nothing about Claude or Ollama for a hunk too big to send: no model, not sent (review on #90)', async () => {
     const big: Settings = {
       ...CLAUDE,
       explainAhead: 'pr',
@@ -331,6 +332,9 @@ describe('background work with Claude (review on #88)', () => {
     // So the worker neither clears a Claude problem nor tells Ollama's status.
     expect(claudeStateOfResult(result)).toBeUndefined();
     expect(statusFor(result, true)).toBe('neither');
+    // Nor Ollama's, after a switch to Ollama before it came back.
+    expect(statusFor(result, false)).toBe('neither');
+    expect(ollamaStateOfResult(result)).toBeUndefined();
     // One the model answered still counts, and says it went to Anthropic.
     const sent = setup([part(1), part(2), part(3)].join('\n'), {
       settings: { ...CLAUDE, explainAhead: 'pr' },
@@ -339,6 +343,11 @@ describe('background work with Claude (review on #88)', () => {
     expect(answered).toMatchObject({ status: 'hunk', model: 'haiku', sentTo: 'anthropic' });
     expect(claudeStateOfResult(answered)).toBe('ok');
     expect(statusFor(answered, true)).toBe('claude');
+    // An Ollama hunk the model answered still says Ollama is up.
+    const ollama = setup([part(1), part(2), part(3)].join('\n'));
+    const fromOllama = await ollama.explainHunk(ask());
+    expect(statusFor(fromOllama, false)).toBe('ollama');
+    expect(ollamaStateOfResult(fromOllama)).toBe('up');
   });
 
   it('sends none of the Whole PR work still queued once Claude is on Lines on screen (review on #90)', async () => {

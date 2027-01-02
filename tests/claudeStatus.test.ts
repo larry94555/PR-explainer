@@ -208,6 +208,12 @@ describe('the Claude status (PR 12.5)', () => {
     expect(statusFor(claudeAnswer, false)).toBe('neither');
     expect(statusFor(ollamaAnswer, false)).toBe('ollama');
     expect(statusFor({ status: 'failed', kind: 'connection' as const }, false)).toBe('ollama');
+    // A hunk no model answered (too big to send, or all cached) speaks for
+    // neither, whichever server is in use when it comes back (review on #90).
+    expect(statusFor({ status: 'hunk' }, true)).toBe('neither');
+    expect(statusFor({ status: 'hunk' }, false)).toBe('neither');
+    expect(statusFor({ status: 'hunk', model: 'qwen' }, false)).toBe('ollama');
+    expect(statusFor({ status: 'hunk', model: 'haiku', sentTo: 'anthropic' }, true)).toBe('claude');
   });
 
   it('ignores a check still running when Claude was left (review on #90)', async () => {

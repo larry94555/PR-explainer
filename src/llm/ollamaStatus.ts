@@ -100,16 +100,16 @@ export interface ResultLike {
   kind?: LlmErrorKind;
   /** An explanation from the cache, which says nothing about Ollama. */
   cached?: unknown;
-  /** A hunk's lines (PR 10.5): any not from the cache means the model answered. */
-  lines?: readonly { status: string }[];
+  /** The model that answered a hunk (PR 10.5): set only when it was asked (review on #90). */
+  model?: string;
 }
 
 /** What a request's result says about Ollama, or undefined when it says nothing. */
 export function stateOfResult(result: ResultLike): FoundState | undefined {
   if (result.status === 'failed') return stateOfErrorKind(result.kind);
-  if (result.status === 'hunk') {
-    return result.lines?.some((line) => line.status !== 'cached') ? 'up' : undefined;
-  }
+  // Only a hunk the model answered says Ollama is up: one too big to send,
+  // or all from the cache, has missing or cached lines and no model (review on #90).
+  if (result.status === 'hunk') return result.model !== undefined ? 'up' : undefined;
   if (result.status === 'done') return result.cached === undefined ? 'up' : undefined;
   return undefined;
 }
