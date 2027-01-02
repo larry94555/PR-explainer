@@ -69,6 +69,14 @@ export const EMPTY_ANSWER = {
  * explanation came from Regenerate) always starts a new one, even when the
  * model wrote the same text again. Without a PR name the session is not kept.
  */
+/**
+ * True when two explanations came from the same model and went to the same
+ * place, so a chat about the one can carry on for the other (review on #89).
+ */
+function sameAnsweredBy(a: AnsweredBy | undefined, b: AnsweredBy | undefined): boolean {
+  return a?.model === b?.model && a?.sentTo === b?.sentTo;
+}
+
 export function chatSessionFor(
   sessions: ChatSessions,
   pr: string | undefined,
@@ -80,7 +88,8 @@ export function chatSessionFor(
   const same =
     !regenerated &&
     existing?.context === seed.context &&
-    formatExplanation(existing.explanation) === formatExplanation(seed.explanation);
+    formatExplanation(existing.explanation) === formatExplanation(seed.explanation) &&
+    sameAnsweredBy(existing.answeredBy, seed.answeredBy);
   return same ? existing : sessions.restart(pr, seed);
 }
 

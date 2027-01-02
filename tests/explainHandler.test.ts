@@ -616,6 +616,17 @@ describe('explain handler', () => {
       });
     });
 
+    it('holds a queue run as a press with Claude even when the payload lost the press (review on #89)', async () => {
+      const claude = setup(streamOf(DONE), { ...SETTINGS, modelServer: 'claude', model: 'haiku' });
+      expect(
+        await claude.handler({ context: SAMPLE_CONTEXT }, { priority: 'press' }),
+      ).toMatchObject({ status: 'failed', held: 'press' });
+      expect(claude.client.chatStream).not.toHaveBeenCalled();
+      expect(
+        await claude.handler({ context: SAMPLE_CONTEXT }, { priority: 'click' }),
+      ).toMatchObject({ status: 'done' });
+    });
+
     it('says where the request went with its first piece only (review on #89)', async () => {
       const claude = setup(streamOf(['## What', ' it does']), {
         ...SETTINGS,

@@ -622,6 +622,29 @@ describe('chatSessionFor', () => {
     expect(chatSessionFor(sessions, 'o/r#1', SEED)).toBe(regenerated);
   });
 
+  it('starts a new session when the same text came from another model or server (review on #89)', () => {
+    const sessions = new ChatSessions();
+    const local = chatSessionFor(sessions, 'o/r#1', { ...SEED, answeredBy: { model: 'qwen' } });
+    local.addTurn('Why?', 'Because.');
+    const claude = chatSessionFor(sessions, 'o/r#1', {
+      ...SEED,
+      answeredBy: { model: 'haiku', sentTo: 'anthropic' },
+    });
+    expect(claude).not.toBe(local);
+    expect(claude.turns).toEqual([]);
+    expect(claude.answeredBy).toEqual({ model: 'haiku', sentTo: 'anthropic' });
+    // The same Claude answer again carries on that chat.
+    expect(
+      chatSessionFor(sessions, 'o/r#1', {
+        ...SEED,
+        answeredBy: { model: 'haiku', sentTo: 'anthropic' },
+      }),
+    ).toBe(claude);
+    // Another Ollama model starts over too.
+    const other = chatSessionFor(sessions, 'o/r#1', { ...SEED, answeredBy: { model: 'llama' } });
+    expect(other).not.toBe(claude);
+  });
+
   it('does not keep a session without a PR', () => {
     const sessions = new ChatSessions();
     expect(chatSessionFor(sessions, undefined, SEED)).not.toBe(

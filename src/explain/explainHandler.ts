@@ -386,14 +386,15 @@ export function createExplainHandler(deps: ExplainDeps) {
     // With Claude, only clicks send code (review on #88). Checked on the
     // settings this request goes on to use, so a change of Model server
     // while it waited cannot send a background job to Anthropic.
-    if (!backgroundAllowed(settings, priority)) {
-      return { status: 'failed', ...CLAUDE_BACKGROUND_FAILURE, trace: trace() };
-    }
     // A press may end in a drag or no click at all, and a request to
     // Anthropic cannot be taken back, so with Claude only the click sends
-    // (review on #89). Checked on these same settings, which pick the client.
-    if (payload.press === true && settings.modelServer === 'claude') {
+    // (review on #89). Checked on these same settings, which pick the client,
+    // for a press's own request and for any job only a press moved up.
+    if ((payload.press === true || priority === 'press') && settings.modelServer === 'claude') {
       return { status: 'failed', ...CLAUDE_PRESS_HELD, held: 'press', trace: trace() };
+    }
+    if (!backgroundAllowed(settings, priority)) {
+      return { status: 'failed', ...CLAUDE_BACKGROUND_FAILURE, trace: trace() };
     }
     const { cache } = deps;
     // Recorded only when the server was asked, not when the size was known.

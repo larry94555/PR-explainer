@@ -5,6 +5,7 @@ import {
   MAX_ATTEMPTS,
   priorityFor,
   type JobPriority,
+  type RunPriority,
   type JobSpec,
   type QueueDeps,
   type QueueEvent,
@@ -289,7 +290,7 @@ describe('paused on battery (PR 11.3)', () => {
   });
 
   it('tells each run its priority, so a background job a click joined runs as a click (review on #88)', () => {
-    const priorities: JobPriority[] = [];
+    const priorities: RunPriority[] = [];
     const env = setup({
       run: (_payload, options) => {
         priorities.push(options.priority);
@@ -303,6 +304,33 @@ describe('paused on battery (PR 11.3)', () => {
     expect(priorities).toEqual([]);
     void env.queue.add(env.job('hovered line', 'click'));
     expect(priorities).toEqual(['click']);
+  });
+
+  it('runs a press that joins a waiting background job as a press, not a click (review on #89)', async () => {
+    const priorities: RunPriority[] = [];
+    const held: Array<(result: Result) => void> = [];
+    const env = setup({
+      run: (_payload, options) => {
+        priorities.push(options.priority);
+        return new Promise((resolve) => held.push(resolve));
+      },
+    });
+    env.queue.setPaused(true, 'claude');
+    void env.queue.add(env.job('line', 'hovered'));
+    expect(priorities).toEqual([]);
+    // The mouse goes down on the same line: the job moves up, but as a press.
+    const press = new AbortController();
+    void env.queue.add(env.job('line', 'click'), { press: true, signal: press.signal });
+    expect(priorities).toEqual(['press']);
+    // The press is dragged away with no click: nothing runs as a click, and
+    // the worker holds the press run (as explainHandler does for Claude).
+    press.abort();
+    held[0]!({ status: 'failed', text: 'held' });
+    await settle();
+    expect(priorities).toEqual(['press']);
+    // A real click on the line runs as a click.
+    void env.queue.add(env.job('line', 'click'));
+    expect(priorities).toEqual(['press', 'click']);
   });
 
   it('keeps the Claude pause apart from the battery and Ollama pauses (review on #88)', () => {
