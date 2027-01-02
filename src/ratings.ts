@@ -29,7 +29,10 @@ export interface Rating {
   /** The answer's own id, so rating it again replaces this rating. */
   id: string;
   rating: RatingValue;
-  /** The model that wrote the answer, as Ollama named it. */
+  /**
+   * The model that wrote the answer, as the server named it: such as
+   * "qwen2.5-coder:7b" for Ollama, or "claude-haiku-5-5" for Claude (PR 12.6).
+   */
   model: string;
   kind: AnswerKind;
   /** The answer's length in characters. */
@@ -163,9 +166,30 @@ export const KIND_GROUPS: readonly { label: string; kinds: readonly AnswerKind[]
  * given without a tag, so "llama3" and "llama3:latest" are one model. (The
  * same rule as isSameModel in src/llm/types.ts, kept here so `npm run bench`
  * can load this file on its own.)
+ *
+ * A Claude alias is also the same model as each version Claude Code answered
+ * with (PR 12.6): a rating names the model that wrote the answer, such as
+ * "claude-haiku-5-5", and the Speed test and the bench name it "haiku", so
+ * "haiku" takes in every Claude Haiku. Two full names stay apart, so Haiku
+ * 5.5's ratings are not mixed with an older Haiku's.
  */
 export function sameModel(a: string, b: string): boolean {
-  return a === b || a === `${b}:latest` || b === `${a}:latest`;
+  return (
+    a === b ||
+    a === `${b}:latest` ||
+    b === `${a}:latest` ||
+    isClaudeVersionOf(a, b) ||
+    isClaudeVersionOf(b, a)
+  );
+}
+
+/** The aliases Claude Code takes (src/llm/claudeCodeClient.ts CLAUDE_MODELS). */
+const CLAUDE_ALIASES = ['opus', 'sonnet', 'haiku'];
+
+// Whether `name` is a version of the Claude alias `alias`: "claude-haiku-5-5"
+// or "claude-haiku-4-5-20251001" for "haiku", but not "claude-haikus".
+function isClaudeVersionOf(name: string, alias: string): boolean {
+  return CLAUDE_ALIASES.includes(alias) && new RegExp(`^claude-${alias}(-|$)`, 'i').test(name);
 }
 
 /** The share of 👍 among `model`'s ratings, of the given kinds or of every kind. */

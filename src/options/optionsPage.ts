@@ -54,6 +54,8 @@ import {
   measurementFrom,
   measurementsFor,
   rankResults,
+  CLAUDE_SPEED_TEST_MODELS,
+  CLAUDE_SPEED_TEST_WARNING,
   runSpeedTest,
   speedTestModels,
   type Measurement,
@@ -165,8 +167,13 @@ export interface OptionsPage {
   checkGpu(): Promise<void>;
   /** Shows whether the picked model is a reasoning model and its thinking is on (PR 9.5). */
   checkThinking(): Promise<void>;
-  /** Runs the Speed test (PR 8.6). Resolves when it finishes or is stopped. */
+  /**
+   * Runs the Speed test (PR 8.6). Resolves when it finishes or is stopped.
+   * With Claude (PR 12.6) it only shows the warning: runClaudeSpeedTest runs it.
+   */
   speedTest(): Promise<void>;
+  /** The warning's Run Speed test (PR 12.6): times Haiku, Sonnet and Opus. */
+  runClaudeSpeedTest(): Promise<void>;
   /** Stops a running Speed test. */
   stopSpeedTest(): void;
   /** Clear saved answers (PR 10.9). */
@@ -260,6 +267,11 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   const stopButton = el<HTMLButtonElement>(doc, 'speed-stop');
   const speedStatus = el(doc, 'speed-status');
   const speedTable = el<HTMLTableElement>(doc, 'speed-results');
+  // The warning before a Speed test with Claude (PR 12.6).
+  const speedClaudeNotice = el(doc, 'speed-claude-notice');
+  const speedClaudeRun = el<HTMLButtonElement>(doc, 'speed-claude-run');
+  const speedClaudeCancel = el<HTMLButtonElement>(doc, 'speed-claude-cancel');
+  el(doc, 'speed-claude-text').textContent = CLAUDE_SPEED_TEST_WARNING;
   const measureButton = el<HTMLButtonElement>(doc, 'measure');
   const measureStatus = el(doc, 'measure-status');
   const measureTable = el<HTMLTableElement>(doc, 'measure-results');
@@ -700,14 +712,27 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   // The fastest is only marked once every model has been timed, not while the
   // test runs or after it is stopped.
   let resultsFinal = false;
-  function showResults(results: readonly SpeedResult[], final = resultsFinal): void {
+  // Whether the results shown are Claude's (PR 12.6), which have other columns.
+  let resultsClaude = false;
+  function showResults(
+    results: readonly SpeedResult[],
+    final = resultsFinal,
+    claude = resultsClaude,
+  ): void {
     lastResults = [...results];
     resultsFinal = final;
+    resultsClaude = claude;
     const pick = final ? fastestUnderGoal(results) : undefined;
+    const inUse = claude ? claudeModelSelect.value : modelSelect.value;
+    const seconds = (ms: number | undefined) =>
+      ms === undefined ? '–' : `${(ms / 1000).toFixed(1)} s`;
     const rows = rankResults(results).map((result) => {
       const row = doc.createElement('tr');
       const name = doc.createElement('td');
-      name.textContent = result.model;
+      name.textContent = claude ? claudeModelLabel(result.model) : result.model;
+      if (result.status === 'done' && result.answeredBy) {
+        name.title = `Answered by ${result.answeredBy}`;
+      }
       if (result.model === pick) {
         row.className = 'pick';
         const badge = doc.createElement('span');
@@ -717,32 +742,59 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       }
       row.append(name);
       if (result.status === 'done') {
-        row.append(
-          cell(doc, `${(result.totalMs / 1000).toFixed(1)} s`, 'num'),
-          cell(doc, result.tokensPerSecond?.toFixed(1) ?? '–', 'num'),
-          cell(doc, result.gpu?.processor ?? '–'),
-        );
-        if (result.gpu && result.gpu.kind !== 'gpu') row.cells[3]!.title = result.gpu.message;
+        if (claude) {
+          row.append(
+            cell(doc, seconds(result.firstWordMs), 'num'),
+            cell(doc, seconds(result.totalMs), 'num'),
+          );
+        } else {
+          row.append(
+            cell(doc, seconds(result.totalMs), 'num'),
+            cell(doc, result.tokensPerSecond?.toFixed(1) ?? '–', 'num'),
+            cell(doc, result.gpu?.processor ?? '–'),
+          );
+          if (result.gpu && result.gpu.kind !== 'gpu') row.cells[3]!.title = result.gpu.message;
+        }
         const action = doc.createElement('td');
-        if (result.model === modelSelect.value) {
+        if (result.model === inUse) {
           action.textContent = 'In use';
         } else {
           const use = doc.createElement('button');
           use.type = 'button';
           use.textContent = 'Use this model';
-          use.addEventListener('click', () => void useModel(result.model));
+          use.addEventListener(
+            'click',
+            () =>
+              void (claude ? useClaudeModel(result.model as ClaudeModel) : useModel(result.model)),
+          );
           action.append(use);
         }
         row.append(likedCell(result.model), action);
       } else {
         const why = cell(doc, result.status === 'failed' ? `Failed: ${result.message}` : 'Stopped');
-        why.colSpan = 3;
+        why.colSpan = claude ? 2 : 3;
         row.append(why, likedCell(result.model), doc.createElement('td'));
       }
       return row;
     });
     speedTable.tBodies[0]!.replaceChildren(...rows);
     speedTable.hidden = rows.length === 0;
+  }
+
+  // Use this model with Claude (PR 12.6): saves only the explanation model,
+  // so other unsaved changes stay unsaved. Claude has nothing to load.
+  async function useClaudeModel(model: ClaudeModel): Promise<void> {
+    const label = claudeModelLabel(model);
+    try {
+      await deps.saveSettings({ claudeModel: model });
+    } catch (error) {
+      speedStatus.textContent = `Could not switch to ${label}: ${errorMessage(error)}`;
+      return;
+    }
+    claudeModelSelect.value = model;
+    showClaudeAbout();
+    speedStatus.textContent = `Now explaining with ${label}. Saved.`;
+    showResults(lastResults);
   }
 
   // Saves only the model, so other unsaved changes in the form stay unsaved,
@@ -809,6 +861,17 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
 
   async function speedTest(): Promise<void> {
     if (speedRun) return;
+    if (serverSelect.value === 'claude') {
+      // Three requests that count against the plan: say so first (PR 12.6).
+      if (claudePending()) {
+        speedStatus.textContent = 'Press Use Claude first.';
+        return;
+      }
+      speedStatus.textContent = '';
+      speedClaudeNotice.hidden = false;
+      speedClaudeCancel.focus();
+      return;
+    }
     const values = validForm([
       'llmUrl',
       'temperature',
@@ -882,6 +945,64 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       stopButton.hidden = true;
     }
     await checkGpu();
+  }
+
+  // With Claude (PR 12.6): one short explanation on each of Haiku, Sonnet and
+  // Opus through the helper, timed to the first word and to the whole answer.
+  async function runClaudeSpeedTest(): Promise<void> {
+    speedClaudeNotice.hidden = true;
+    if (speedRun || serverSelect.value !== 'claude' || claudePending()) return;
+    const values = validForm(['maxResponseTokens']);
+    if (!values) {
+      speedStatus.textContent = 'Fix the problems above, then try again.';
+      return;
+    }
+    const run = new AbortController();
+    speedRun = run;
+    void loadRatings().then(() => showResults(lastResults));
+    speedButton.disabled = true;
+    stopButton.hidden = false;
+    showResults([], false, true);
+    const models = CLAUDE_SPEED_TEST_MODELS;
+    try {
+      const results = await runSpeedTest({
+        client: deps.claude.client(),
+        models,
+        claude: true,
+        temperature: values.temperature,
+        maxResponseTokens: values.maxResponseTokens,
+        keepAliveMinutes: 0,
+        contextTokens: 0,
+        signal: run.signal,
+        now,
+        onProgress: (sofar, next) => {
+          showResults(sofar, false, true);
+          if (next && !run.signal.aborted) {
+            speedStatus.textContent = `Timing ${claudeModelLabel(next)} (${sofar.length + 1} of ${models.length})…`;
+          }
+        },
+      });
+      showResults(results, !run.signal.aborted, true);
+      speedStatus.textContent = claudeSummary(results, run.signal.aborted);
+    } finally {
+      speedRun = null;
+      speedButton.disabled = false;
+      stopButton.hidden = true;
+    }
+  }
+
+  function claudeSummary(results: readonly SpeedResult[], stopped: boolean): string {
+    if (stopped) return 'Stopped.';
+    const fastest = rankResults(results)[0];
+    if (fastest?.status !== 'done') {
+      const failed = results.find((r) => r.status === 'failed');
+      return `No model answered. ${failed?.status === 'failed' ? failed.message : 'See the table for why.'}`;
+    }
+    const first =
+      fastest.firstWordMs !== undefined
+        ? `, first word after ${(fastest.firstWordMs / 1000).toFixed(1)} s`
+        : '';
+    return `Fastest: ${claudeModelLabel(fastest.model)} (${(fastest.totalMs / 1000).toFixed(1)} s${first}).`;
   }
 
   // --- Make Ollama faster (PR 11.7) ---
@@ -1059,6 +1180,12 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   }
   function followServer(): Promise<void> {
     const server = serverSelect.value as Settings['modelServer'];
+    // The Speed test's results and warning are one server's (PR 12.6).
+    speedClaudeNotice.hidden = true;
+    if (!speedRun && resultsClaude !== (server === 'claude') && lastResults.length > 0) {
+      showResults([], false, server === 'claude');
+      speedStatus.textContent = '';
+    }
     for (const part of doc.querySelectorAll<HTMLElement>('[data-ollama-only]')) {
       part.hidden = server === 'claude';
     }
@@ -1370,6 +1497,11 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   chatModelSelect.addEventListener('change', showChatModelNote);
   thinkInput.addEventListener('change', () => void checkThinking());
   speedButton.addEventListener('click', () => void speedTest());
+  speedClaudeRun.addEventListener('click', () => void runClaudeSpeedTest());
+  speedClaudeCancel.addEventListener('click', () => {
+    speedClaudeNotice.hidden = true;
+    speedButton.focus();
+  });
   stopButton.addEventListener('click', stopSpeedTest);
   measureButton.addEventListener('click', () => void measure());
   clearButton.addEventListener('click', () => void clearSavedAnswers());
@@ -1409,6 +1541,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
     checkGpu,
     checkThinking,
     speedTest,
+    runClaudeSpeedTest,
     stopSpeedTest,
     clearSavedAnswers,
     clearRatings,

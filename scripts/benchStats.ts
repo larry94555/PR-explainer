@@ -29,6 +29,8 @@ export type BenchRun =
        * share of the reply inside <think>.
        */
       think?: { tokens?: number; ms?: number };
+      /** The model that answered, when the server names it (claude-haiku-5-5 for haiku, PR 12.6). */
+      model?: string;
     }
   | { ok: false; error: string };
 
@@ -183,6 +185,29 @@ export interface ModelResult {
   contextTokens?: number;
 }
 
+/** The Claude models `--server claude` times (PR 12.6), quickest first. */
+export const CLAUDE_BENCH_MODELS = ['haiku', 'sonnet', 'opus'] as const;
+
+const CLAUDE_LABELS: Record<string, string> = {
+  haiku: 'Claude Haiku',
+  sonnet: 'Claude Sonnet',
+  opus: 'Claude Opus',
+};
+
+/** "Claude Haiku" for haiku; any other name as it is. */
+export function benchModelLabel(model: string): string {
+  return CLAUDE_LABELS[model] ?? model;
+}
+
+/** The model named by the last finished run, when it differs from the one asked for. */
+export function answeredBy(result: Pick<ModelResult, 'model' | 'rows'>): string | undefined {
+  const named = result.rows
+    .flatMap((r) => r.runs)
+    .flatMap((run) => (run.ok && run.model ? [run.model] : []));
+  const last = named.at(-1);
+  return last && last !== result.model ? last : undefined;
+}
+
 export interface BenchReport {
   startedAt: Date;
   machine: MachineInfo;
@@ -193,6 +218,11 @@ export interface BenchReport {
   models: ModelResult[];
   /** Ratings from an Export ratings file (`--ratings`, PR 11.12), for the Liked column. */
   ratings?: { file: string; list: Rating[] };
+  /**
+   * Claude through the helper (`--server claude`, PR 12.6), with Claude
+   * Code's version when it said. Left out for Ollama.
+   */
+  claude?: { version?: string };
 }
 
 export const LIKED_TABLE_HEADER = [
@@ -217,7 +247,7 @@ export function formatLikedTable(
     line(LIKED_TABLE_HEADER.map((_, i) => (i === 0 ? '---' : '---:'))),
     ...models.map(({ model, rows }) =>
       line([
-        model,
+        benchModelLabel(model),
         formatMs(summarize(rows.flatMap((r) => r.runs)).medianMs),
         formatLiked(likedShare(ratings, model)),
         ...KIND_GROUPS.map((k) => formatLiked(likedShare(ratings, model, k.kinds))),
@@ -268,8 +298,20 @@ export function goalVerdicts(models: readonly Pick<ModelResult, 'model' | 'rows'
   );
 }
 
-/** The machine, GPU and Ollama lines at the top of a section. */
-function machineLines({ machine, llmUrl }: Pick<BenchReport, 'machine' | 'llmUrl'>): string[] {
+/** The machine, GPU and Ollama lines at the top of a section (the machine and Claude's, PR 12.6). */
+function machineLines({
+  machine,
+  llmUrl,
+  claude,
+}: Pick<BenchReport, 'machine' | 'llmUrl' | 'claude'>): string[] {
+  if (claude) {
+    return [
+      `- **Machine:** ${machine.os}; ${machine.cpu}; ${formatGb(machine.ramBytes)} RAM`,
+      `- **Model server:** Claude (your subscription), through Claude Code` +
+        `${claude.version ? ` ${claude.version}` : ''} started by the helper for each request, ` +
+        'so each time includes starting Claude Code',
+    ];
+  }
   return [
     `- **Machine:** ${machine.os}; ${machine.cpu}; ${formatGb(machine.ramBytes)} RAM`,
     `- **GPU:** ${machine.gpus.length ? machine.gpus.join(', ') : 'none found'}`,
@@ -280,13 +322,18 @@ function machineLines({ machine, llmUrl }: Pick<BenchReport, 'machine' | 'llmUrl
 /** One dated section of docs/latency.md: the machine, the settings, and a table per model. */
 export function formatReport(report: BenchReport): string {
   const out = [
-    `## ${formatDate(report.startedAt)} · ${report.models.map((m) => m.model).join(', ')}`,
+    `## ${formatDate(report.startedAt)} · ${report.models.map((m) => benchModelLabel(m.model)).join(', ')}`,
     '',
     ...machineLines(report),
-    `- **Settings:** temperature ${report.temperature}, answers up to ${report.maxResponseTokens} ` +
-      `tokens, ${report.runsPerSample} ${report.runsPerSample === 1 ? 'run' : 'runs'} per sample`,
+    // Claude Code takes no temperature (PR 12.2), so it is not named for Claude.
+    `- **Settings:** ${report.claude ? '' : `temperature ${report.temperature}, `}answers up to ` +
+      `${report.maxResponseTokens} tokens, ${report.runsPerSample} ` +
+      `${report.runsPerSample === 1 ? 'run' : 'runs'} per sample`,
   ];
-  out.push(`- **Against the ${LATENCY_GOAL_MS / 1000} s goal:** ${goalVerdicts(report.models)}`);
+  const verdicts = goalVerdicts(
+    report.models.map((m) => ({ ...m, model: benchModelLabel(m.model) })),
+  );
+  out.push(`- **Against the ${LATENCY_GOAL_MS / 1000} s goal:** ${verdicts}`);
   if (report.ratings) {
     const { file, list } = report.ratings;
     out.push(
@@ -298,16 +345,24 @@ export function formatReport(report: BenchReport): string {
   }
   for (const model of report.models) {
     const notes = [
+      benchModelLabel(model.model) !== model.model && benchModelLabel(model.model),
       // The window is sized to each prompt within this (PR 8.5).
       model.contextTokens !== undefined && `context up to ${model.contextTokens} tokens`,
       model.gpuShare !== undefined && `ran on ${formatGpuShare(model.gpuShare)}`,
+      answeredBy(model) !== undefined && `answered by ${answeredBy(model)}`,
     ].filter((n) => n !== false);
     const all = model.rows.flatMap((r) => r.runs);
     const rows = [
       ...model.rows.map((r) => ({ sample: r.sample, summary: summarize(r.runs) })),
       { sample: '**All samples**', summary: summarize(all) },
     ];
-    out.push('', `### ${model.model}${notes.length ? ` (${notes.join(', ')})` : ''}`, '');
+    out.push(
+      '',
+      // The heading starts with the name as asked for (haiku), which npm run
+      // bench:history reads; Claude's label goes first in the notes (PR 12.6).
+      `### ${model.model}${notes.length ? ` (${notes.join(', ')})` : ''}`,
+      '',
+    );
     out.push(formatTable(rows));
     const failures = model.rows.flatMap((r) =>
       r.runs.flatMap((run, i) => (run.ok ? [] : [`- ${r.sample}, run ${i + 1}: ${run.error}`])),
@@ -1167,6 +1222,13 @@ minutes, and how long a click sent during the run waited (it should stop at most
 request, never wait for one to finish). Its conclusion says whether most clicks (at least 90%) are
 instant after 5 minutes, only after 15, or not yet, and what the numbers say about **Requests at
 once** and the per-PR limit.
+
+\`npm run bench -- --server claude [haiku|sonnet|opus ...]\` (roadmap PR 12.6) times Claude Haiku,
+Sonnet and Opus (or the ones named) through the Claude Code helper, the way the extension reaches
+them, one run of each sample unless \`--runs\` says more, since every request counts against the
+plan's usage limits. Its tables read like the Ollama ones: **First token** includes starting
+Claude Code, and **Load**, **Tokens/s** and the think columns are dashes, since Claude Code does
+not report them.
 `;
 
 /** docs/latency.md with `section` added at the end (and the intro first, when there is no file yet). */
@@ -1194,6 +1256,8 @@ export interface BenchArgs {
   wholePr: boolean;
   /** An Export ratings file, for the Liked column (PR 11.12). Left out when not asked for. */
   ratings?: string;
+  /** Which model server to time (PR 12.6): the local Ollama, or Claude through the helper. */
+  server: 'ollama' | 'claude';
 }
 
 /** The most requests `--parallel` sends at once. */
@@ -1224,7 +1288,9 @@ export function parseBenchArgs(argv: readonly string[]): BenchArgs {
     ahead: false,
     byHunk: false,
     wholePr: false,
+    server: 'ollama',
   };
+  let runsGiven = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const [flag, inline] = arg.startsWith('--') ? arg.split(/=(.*)/s, 2) : [arg];
@@ -1239,6 +1305,13 @@ export function parseBenchArgs(argv: readonly string[]): BenchArgs {
         throw new Error('--runs must be a whole number from 1 to 50');
       }
       args.runs = runs;
+      runsGiven = true;
+    } else if (flag === '--server') {
+      const server = value();
+      if (server !== 'ollama' && server !== 'claude') {
+        throw new Error('--server must be ollama or claude');
+      }
+      args.server = server;
     } else if (flag === '--url') {
       args.llmUrl = value();
     } else if (flag === '--no-save') {
@@ -1267,6 +1340,26 @@ export function parseBenchArgs(argv: readonly string[]): BenchArgs {
     throw new Error(
       '--ratings goes with the plain timing run, not --ahead, --parallel, --by-hunk or --whole-pr',
     );
+  }
+  if (args.server === 'claude') {
+    // Every request counts against the plan's usage limits (PR 12.6).
+    if (modes.some(Boolean)) {
+      throw new Error(
+        '--server claude goes with the plain timing run, not --ahead, --parallel, --by-hunk or --whole-pr',
+      );
+    }
+    if (args.llmUrl !== undefined) throw new Error('--url is for Ollama, not --server claude');
+    const unknown = args.models.filter(
+      (m) => !(CLAUDE_BENCH_MODELS as readonly string[]).includes(m),
+    );
+    if (unknown.length) {
+      throw new Error(
+        `--server claude times ${CLAUDE_BENCH_MODELS.join(', ')}, not ${unknown.join(', ')}`,
+      );
+    }
+    if (!args.models.length) args.models = [...CLAUDE_BENCH_MODELS];
+    // One run of each sample unless asked: each is a request on the plan.
+    if (!runsGiven) args.runs = 1;
   }
   return args;
 }

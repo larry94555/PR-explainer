@@ -505,14 +505,14 @@
         </p>
       </section>
 
-      <section id="speed" class="speed" data-ollama-only aria-labelledby="speed-title">
+      <section id="speed" class="speed" aria-labelledby="speed-title">
         <h2 id="speed-title">Speed</h2>
-        <p id="gpu-status" role="status"></p>
+        <p id="gpu-status" role="status" data-ollama-only></p>
         <div class="row">
           <button id="speed-test" type="button">Speed test</button>
           <button id="speed-stop" type="button" hidden>Stop</button>
         </div>
-        <p class="hint">
+        <p class="hint" data-ollama-only>
           Times one short explanation on each installed coding model, with the settings above
           (including Context size, which changes how much fits on the GPU), and marks the fastest
           one that answers in under 2 seconds. The size of the model and whether it runs on the GPU
@@ -520,14 +520,37 @@
           with the number of ratings in brackets (a dash under 10), and below it the same for one
           line (click, hover or Explain ahead), a whole hunk and the chat.
         </p>
+        <p class="hint" data-claude-only hidden>
+          Times one short explanation on each of Claude Haiku, Sonnet and Opus, through Claude Code
+          on this computer. First word is how long until the answer starts, which includes starting
+          Claude Code; Time is the whole answer. Liked is the share of the model's rated answers you
+          gave 👍, with the number of ratings in brackets (a dash under 10), and below it the same
+          for one line (click, hover or Explain ahead), a whole hunk and the chat.
+        </p>
+        <div
+          id="speed-claude-notice"
+          class="claude-notice"
+          role="alertdialog"
+          aria-labelledby="speed-claude-title"
+          aria-describedby="speed-claude-text"
+          hidden
+        >
+          <p id="speed-claude-title" class="claude-notice-title">Send three requests to Claude?</p>
+          <p id="speed-claude-text"></p>
+          <div class="row">
+            <button id="speed-claude-run" type="button">Run Speed test</button>
+            <button id="speed-claude-cancel" type="button">Cancel</button>
+          </div>
+        </div>
         <p id="speed-status" role="status"></p>
         <table id="speed-results" hidden>
           <thead>
             <tr>
               <th scope="col">Model</th>
+              <th scope="col" data-claude-only hidden>First word</th>
               <th scope="col">Time</th>
-              <th scope="col">Tokens/s</th>
-              <th scope="col">Runs on</th>
+              <th scope="col" data-ollama-only>Tokens/s</th>
+              <th scope="col" data-ollama-only>Runs on</th>
               <th scope="col" title="The share of rated answers given 👍, with how many were rated">
                 Liked
               </th>

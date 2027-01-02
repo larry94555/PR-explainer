@@ -15,6 +15,7 @@ describe('--parallel', () => {
       ahead: false,
       byHunk: false,
       wholePr: false,
+      server: 'ollama',
       parallel: [1, 2, 4],
     });
     expect(parseBenchArgs(['--parallel=2']).parallel).toEqual([2]);
@@ -79,5 +80,58 @@ describe('--whole-pr (PR 10.8)', () => {
         'Use only one of --ahead, --parallel, --by-hunk and --whole-pr',
       );
     }
+  });
+});
+
+describe('--server claude (PR 12.6)', () => {
+  it('is Ollama unless asked for', () => {
+    expect(parseBenchArgs(['m']).server).toBe('ollama');
+    expect(parseBenchArgs(['--server', 'ollama', 'm'])).toMatchObject({
+      server: 'ollama',
+      runs: 3,
+    });
+  });
+
+  it('times Haiku, Sonnet and Opus, one run of each sample, unless told otherwise', () => {
+    expect(parseBenchArgs(['--server', 'claude'])).toEqual({
+      models: ['haiku', 'sonnet', 'opus'],
+      runs: 1,
+      save: true,
+      ahead: false,
+      byHunk: false,
+      wholePr: false,
+      server: 'claude',
+    });
+    expect(parseBenchArgs(['--server=claude', 'opus', 'haiku', '--runs', '3'])).toMatchObject({
+      models: ['opus', 'haiku'],
+      runs: 3,
+    });
+    expect(
+      parseBenchArgs(['--server', 'claude', '--no-save', '--ratings', 'r.json']),
+    ).toMatchObject({ save: false, ratings: 'r.json', runs: 1 });
+  });
+
+  it('takes only the Claude models, and no Ollama address', () => {
+    expect(() => parseBenchArgs(['--server', 'claude', 'qwen2.5-coder:7b'])).toThrow(
+      '--server claude times haiku, sonnet, opus, not qwen2.5-coder:7b',
+    );
+    expect(() => parseBenchArgs(['--server', 'claude', '--url', 'http://x'])).toThrow(
+      '--url is for Ollama, not --server claude',
+    );
+  });
+
+  it('goes only with the plain timing run', () => {
+    for (const other of [['--ahead'], ['--parallel', '1,2'], ['--by-hunk'], ['--whole-pr']]) {
+      expect(() => parseBenchArgs(['--server', 'claude', ...other])).toThrow(
+        '--server claude goes with the plain timing run',
+      );
+    }
+  });
+
+  it('knows only ollama and claude', () => {
+    expect(() => parseBenchArgs(['--server', 'chrome'])).toThrow(
+      '--server must be ollama or claude',
+    );
+    expect(() => parseBenchArgs(['--server'])).toThrow('--server needs a value');
   });
 });

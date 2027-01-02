@@ -40,11 +40,12 @@ import { splitHunkLines } from '../src/explain/hunkPrompt';
 import type { Explanation } from '../src/explain/parseExplanation';
 import { createModelLookup } from '../src/llm/contextSize';
 import { gpuStatus } from '../src/llm/gpuStatus';
+import { ClaudeCodeClient, type NativeRuntime } from '../src/llm/claudeCodeClient';
 import { OllamaClient } from '../src/llm/ollamaClient';
 import { isSameModel } from '../src/llm/types';
 import type { Platform } from '../src/llm/describeLlmError';
 import { splitAnswer, thinkShare } from '../src/popup/latencyBreakdown';
-import { DEFAULT_SETTINGS, type Settings } from '../src/settings';
+import { DEFAULT_SETTINGS, serverSettings, type Settings } from '../src/settings';
 import {
   formatMs,
   formatRate,
@@ -148,16 +149,40 @@ function memoryStorage(): SessionStorageLike {
   };
 }
 
-export function createBench(llmUrl: string, platform: Platform, overrides: Partial<Settings> = {}) {
-  const client = new OllamaClient({ baseUrl: llmUrl });
+/**
+ * The explain path for one server. With `claude` (PR 12.6, `--server
+ * claude`), requests go through the extension's own Claude Code client over
+ * `claude.runtime` (scripts/helperRuntime.ts), with the settings the
+ * service worker would use once Claude was accepted on the settings page:
+ * the model as Claude Code's alias and Claude's own prompt budget.
+ */
+export function createBench(
+  llmUrl: string,
+  platform: Platform,
+  overrides: Partial<Settings> = {},
+  claude?: { runtime: NativeRuntime },
+) {
+  const claudeClient = claude && new ClaudeCodeClient({ runtime: () => claude.runtime });
+  const client = claudeClient ?? new OllamaClient({ baseUrl: llmUrl });
   const createClient = () => client;
   const { contextTokens: contextSizer, thinking } = createModelLookup(createClient);
-  const settingsFor = (model: string): Settings => ({
-    ...DEFAULT_SETTINGS,
-    ...overrides,
-    llmUrl,
-    model,
-  });
+  const settingsFor = (model: string): Settings =>
+    claude
+      ? serverSettings(
+          {
+            ...DEFAULT_SETTINGS,
+            ...overrides,
+            modelServer: 'claude',
+            claudeModel: model as Settings['claudeModel'],
+          },
+          { claude: true },
+        )
+      : {
+          ...DEFAULT_SETTINGS,
+          ...overrides,
+          llmUrl,
+          model,
+        };
 
   const handlerFor = (model: string, cache?: ExplainDeps['cache']) =>
     createExplainHandler({
@@ -171,6 +196,9 @@ export function createBench(llmUrl: string, platform: Platform, overrides: Parti
 
   return {
     listModels: () => client.listModels(),
+
+    /** Claude Code's state from the helper (PR 12.6); sends no prompt. Undefined for Ollama. */
+    claudeStatus: () => claudeClient?.status(),
 
     /** Unloads `model` (keep_alive 0), so the next run starts cold. */
     unload: (model: string) => client.loadModel(model, { keepAliveMinutes: 0 }),
@@ -357,6 +385,7 @@ async function timed(
     const totalMs = performance.now() - startedAt;
     if (result.status === 'failed') return { ok: false, error: result.message };
     onCached?.(result.cached !== undefined);
+    const answeredBy = result.model;
     onAnswer?.(answerOf(result.explanation));
     const { timings } = result;
     // The thinking part of the answer, as the popup's Think row works it out
@@ -371,6 +400,7 @@ async function timed(
       ...(firstTokenMs !== undefined && { firstTokenMs }),
       ...(timings && { timings }),
       ...((think.tokens !== undefined || think.ms !== undefined) && { think }),
+      ...(answeredBy && { model: answeredBy }),
     };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

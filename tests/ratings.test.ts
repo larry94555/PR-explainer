@@ -273,6 +273,30 @@ describe('how often answers were liked (PR 11.12)', () => {
     expect(sameModel('llama3:8b', 'llama3')).toBe(false);
     expect(likedShare(rated('llama3', 2, 0), 'llama3:latest')).toEqual({ liked: 2, total: 2 });
   });
+
+  it('counts every version Claude Code answered with under its alias (PR 12.6)', () => {
+    expect(sameModel('claude-haiku-5-5', 'haiku')).toBe(true);
+    expect(sameModel('haiku', 'claude-haiku-4-5-20251001')).toBe(true);
+    expect(sameModel('claude-opus-5-6', 'opus')).toBe(true);
+    // Another family, another version, or a name that only starts the same is not the same model.
+    expect(sameModel('claude-sonnet-5-6', 'haiku')).toBe(false);
+    expect(sameModel('claude-haiku-5-5', 'claude-haiku-4-5')).toBe(false);
+    expect(sameModel('claude-haikus', 'haiku')).toBe(false);
+    expect(sameModel('qwen2.5-coder:7b', 'haiku')).toBe(false);
+    const claude = [
+      ...rated('claude-haiku-5-5', 7, 1, 'click'),
+      // Cut off before Claude Code named its model, so it kept the alias.
+      ...rated('haiku', 1, 1, 'hunk'),
+      ...rated('claude-sonnet-5-6', 4, 0, 'chat'),
+      ...rated('claude-haiku-4-5', 0, 2, 'click'),
+    ];
+    expect(likedShare(claude, 'haiku')).toEqual({ liked: 8, total: 12 });
+    expect(formatLiked(likedShare(claude, 'haiku'))).toBe('67% (12)');
+    expect(likedShare(claude, 'sonnet', ['chat'])).toEqual({ liked: 4, total: 4 });
+    expect(likedShare(claude, 'opus')).toEqual({ liked: 0, total: 0 });
+    // A full name counts its own version (and the alias), not another version.
+    expect(likedShare(claude, 'claude-haiku-5-5')).toEqual({ liked: 8, total: 10 });
+  });
 });
 
 describe('Export ratings (PR 11.12)', () => {

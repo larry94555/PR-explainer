@@ -9,12 +9,20 @@
 // while the model is loaded. Every model but the one picked in the settings is unloaded after its
 // answer, so models tested earlier do not take video memory from later ones;
 // the picked one is tested last and stays loaded.
+//
+// With Claude picked (PR 12.6) it times Haiku, Sonnet and Opus through the
+// helper instead: nothing is loaded and no GPU is read, and each answer is
+// streamed so the time to the first word, which includes starting Claude
+// Code, shows next to the time to the whole answer. Each model is one
+// request that counts against the plan's usage limits, so the settings page
+// says so before it starts (CLAUDE_SPEED_TEST_WARNING).
 
 import { SAMPLE_CONTEXT } from '../explain/sampleContext';
 import { buildExplainPrompt } from '../explain/explainPrompt';
 import { gpuStatus, type GpuStatus } from './gpuStatus';
 import { LATENCY_GOAL_MS } from './latencyGoal';
 import { MIN_NUM_CTX } from './numCtx';
+import type { ClaudeModel } from './claudeCodeClient';
 import { isSameModel, LlmError, type LlmClient, type ModelInfo } from './types';
 
 // Names of models made for code: qwen2.5-coder, codellama, codegemma,
@@ -33,12 +41,25 @@ export function speedTestModels(models: readonly ModelInfo[]): string[] {
   return coding.length > 0 ? coding : chat;
 }
 
+/** The Claude models the Speed test times (PR 12.6): the quickest first. */
+export const CLAUDE_SPEED_TEST_MODELS: readonly ClaudeModel[] = ['haiku', 'sonnet', 'opus'];
+
+/** What the settings page says before a Speed test with Claude starts (PR 12.6). */
+export const CLAUDE_SPEED_TEST_WARNING =
+  'The Speed test sends three requests to Anthropic, one each to Claude Haiku, Claude Sonnet ' +
+  'and Claude Opus, with a short sample explanation (no code from your PRs). ' +
+  "They count against your plan's usage limits, like any other request.";
+
 export type SpeedResult =
   | {
       model: string;
       status: 'done';
       /** From asking to the full answer, with the model already loaded. */
       totalMs: number;
+      /** From asking to the first piece of the answer (Claude, PR 12.6). */
+      firstWordMs?: number;
+      /** The model that answered, when the server names it otherwise (claude-haiku-5-5 for haiku). */
+      answeredBy?: string;
       /** How fast the answer was written, when the server says. */
       tokensPerSecond?: number;
       /** Where the model ran, when /api/ps said. */
@@ -63,6 +84,11 @@ export interface SpeedTestOptions {
    */
   contextTokens: number;
   signal?: AbortSignal;
+  /**
+   * Claude through the helper (PR 12.6): nothing to load and no GPU to read,
+   * and each answer is streamed so its first word is timed.
+   */
+  claude?: boolean;
   /** Called after each model, with the results so far, in test order. */
   onProgress?(results: SpeedResult[], next?: string): void;
   /** Milliseconds. Defaults to performance.now. */
@@ -90,32 +116,36 @@ export async function runSpeedTest(options: SpeedTestOptions): Promise<SpeedResu
     }
     const keepAliveMinutes = isCurrent(model) ? options.keepAliveMinutes : 0;
     try {
-      await client.loadModel(model, {
-        keepAliveMinutes: Math.max(1, keepAliveMinutes),
-        contextTokens,
-        signal,
-      });
-      const gpu = await readGpu(client, model, signal);
-      const started = now();
-      const reply = await client.chat(messages, {
-        model,
-        temperature: options.temperature,
-        maxResponseTokens: options.maxResponseTokens,
-        contextTokens,
-        keepAliveMinutes,
-        signal,
-      });
-      const totalMs = now() - started;
-      const { answerTokens, answerMs } = reply.timings ?? {};
-      const tokensPerSecond =
-        answerTokens !== undefined && answerMs ? (answerTokens / answerMs) * 1000 : undefined;
-      results.push({
-        model,
-        status: 'done',
-        totalMs,
-        ...(tokensPerSecond !== undefined && { tokensPerSecond }),
-        ...(gpu && { gpu }),
-      });
+      if (options.claude) {
+        results.push(await timeStreamed(client, model, messages, options, now));
+      } else {
+        await client.loadModel(model, {
+          keepAliveMinutes: Math.max(1, keepAliveMinutes),
+          contextTokens,
+          signal,
+        });
+        const gpu = await readGpu(client, model, signal);
+        const started = now();
+        const reply = await client.chat(messages, {
+          model,
+          temperature: options.temperature,
+          maxResponseTokens: options.maxResponseTokens,
+          contextTokens,
+          keepAliveMinutes,
+          signal,
+        });
+        const totalMs = now() - started;
+        const { answerTokens, answerMs } = reply.timings ?? {};
+        const tokensPerSecond =
+          answerTokens !== undefined && answerMs ? (answerTokens / answerMs) * 1000 : undefined;
+        results.push({
+          model,
+          status: 'done',
+          totalMs,
+          ...(tokensPerSecond !== undefined && { tokensPerSecond }),
+          ...(gpu && { gpu }),
+        });
+      }
     } catch (error) {
       if (signal?.aborted || (error instanceof LlmError && error.kind === 'aborted')) {
         results.push({ model, status: 'stopped' });
@@ -126,6 +156,38 @@ export async function runSpeedTest(options: SpeedTestOptions): Promise<SpeedResu
     options.onProgress?.([...results], order[results.length]);
   }
   return results;
+}
+
+// One streamed answer (Claude, PR 12.6), timed to its first piece and to its end.
+async function timeStreamed(
+  client: LlmClient,
+  model: string,
+  messages: ReturnType<typeof buildExplainPrompt>,
+  options: SpeedTestOptions,
+  now: () => number,
+): Promise<SpeedResult> {
+  const started = now();
+  let firstWordMs: number | undefined;
+  const stream = client.chatStream(messages, {
+    model,
+    temperature: options.temperature,
+    maxResponseTokens: options.maxResponseTokens,
+    ...(options.signal && { signal: options.signal }),
+  });
+  let next = await stream.next();
+  while (!next.done) {
+    if (next.value && firstWordMs === undefined) firstWordMs = now() - started;
+    next = await stream.next();
+  }
+  const totalMs = now() - started;
+  const answeredBy = next.value.model;
+  return {
+    model,
+    status: 'done',
+    totalMs,
+    ...(firstWordMs !== undefined && { firstWordMs }),
+    ...(answeredBy && answeredBy !== model && { answeredBy }),
+  };
 }
 
 // Where the model runs, or undefined when /api/ps cannot say.

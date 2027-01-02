@@ -2,6 +2,7 @@
 // latency change in Milestone 8 has a repeatable before and after.
 //
 //   npm run bench -- [model ...] [--runs N] [--url URL] [--no-save] [--ratings FILE] [--ahead | --parallel 1,2,4 | --by-hunk | --whole-pr]
+//   npm run bench -- --server claude [haiku|sonnet|opus ...] [--runs N] [--no-save] [--ratings FILE]
 //
 // Sends the real explain prompt for each sample in bench/ to each model named
 // (or the first installed model when none is), N times each (3 by default),
@@ -13,6 +14,13 @@
 // With --ratings FILE (PR 11.12) it reads a file saved with Export ratings on
 // the settings page and adds a table of each model's median time next to how
 // often its answers were liked.
+//
+// With --server claude (PR 12.6) it times Claude Haiku, Sonnet and Opus (or
+// the ones named) through the Claude Code helper instead, the way the
+// extension reaches them, one run of each sample unless --runs says more,
+// since every request counts against the plan's usage limits. It checks
+// Claude Code is installed and signed in first, and adds the same tables to
+// docs/latency.md, so Claude's times sit beside the Ollama models'.
 //
 // With --ahead (PR 9.11) it runs the ahead mode instead: each added line of a
 // saved GitHub diff page is explained ahead, as Explain ahead does, and then a
@@ -41,6 +49,7 @@ import { runnerImport } from 'vite';
 import type * as BenchExplain from './benchExplain.ts';
 import { wholePrConclusion } from './latencyReport.ts';
 import { parseRatingsExport, type Rating } from '../src/ratings.ts';
+import { nativeRuntime } from './helperRuntime.ts';
 import {
   appendReport,
   formatAheadReport,
@@ -48,6 +57,7 @@ import {
   formatWholePrReport,
   formatMs,
   formatParallelReport,
+  benchModelLabel,
   formatReport,
   parseBenchArgs,
   parseSample,
@@ -110,9 +120,12 @@ async function getJson(url: string): Promise<unknown> {
   }
 }
 
-async function machineInfo(llmUrl: string): Promise<MachineInfo> {
+async function machineInfo(llmUrl: string | null): Promise<MachineInfo> {
   const cpus = os.cpus();
-  const version = (await getJson(`${llmUrl}/api/version`)) as { version?: unknown } | undefined;
+  const version =
+    llmUrl === null
+      ? undefined
+      : ((await getJson(`${llmUrl}/api/version`)) as { version?: unknown } | undefined);
   return {
     // os.version() names the edition on Windows ("Windows 11 Pro"); elsewhere it is a kernel build.
     os:
@@ -168,6 +181,7 @@ async function main(): Promise<number> {
   const llmUrl = (args.llmUrl ?? settings.llmUrl).replace(/\/+$/, '');
   const platform =
     process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'mac' : 'other';
+  if (args.server === 'claude') return benchClaude(bench, args, platform, ratings);
   const explainer = bench.createBench(llmUrl, platform);
 
   // Asked first, so a server that is not running or a misspelled model stops
@@ -298,14 +312,42 @@ async function main(): Promise<number> {
     `Benchmarking ${models.join(', ')} at ${llmUrl}: ${samples.length} samples × ${args.runs} runs`,
   );
 
+  const results = await timeSamples(explainer, models, samples, args.runs, (model) =>
+    gpuShare(llmUrl, model),
+  );
+  return saveReport(
+    {
+      startedAt,
+      machine,
+      llmUrl,
+      runsPerSample: args.runs,
+      temperature: settings.temperature,
+      maxResponseTokens: settings.maxResponseTokens,
+      models: results,
+      ...(ratings && { ratings }),
+    },
+    args.save,
+  );
+}
+
+type Explainer = ReturnType<typeof BenchExplain.createBench>;
+
+// Each sample `runs` times on each model, one request at a time, printing each.
+async function timeSamples(
+  explainer: Explainer,
+  models: readonly string[],
+  samples: readonly BenchSample[],
+  runs: number,
+  gpuShareOf?: (model: string) => Promise<number | undefined>,
+): Promise<ModelResult[]> {
   const results: ModelResult[] = [];
   for (const model of models) {
     const contextTokens = await explainer.contextTokens(model);
     const result: ModelResult = { model, rows: [], contextTokens };
     for (const sample of samples) {
       const row = { sample: sample.name, runs: [] as ModelResult['rows'][number]['runs'] };
-      for (let i = 1; i <= args.runs; i++) {
-        process.stdout.write(`  ${model} · ${sample.name} · run ${i}/${args.runs} … `);
+      for (let i = 1; i <= runs; i++) {
+        process.stdout.write(`  ${benchModelLabel(model)} · ${sample.name} · run ${i}/${runs} … `);
         const outcome = await explainer.explain(sample, model);
         row.runs.push(outcome);
         console.log(
@@ -318,35 +360,77 @@ async function main(): Promise<number> {
       }
       result.rows.push(row);
     }
-    const share = await gpuShare(llmUrl, model);
+    const share = await gpuShareOf?.(model);
     if (share !== undefined) result.gpuShare = share;
     results.push(result);
   }
+  return results;
+}
 
-  const report: BenchReport = {
-    startedAt,
-    machine,
-    llmUrl,
-    runsPerSample: args.runs,
-    temperature: settings.temperature,
-    maxResponseTokens: settings.maxResponseTokens,
-    models: results,
-    ...(ratings && { ratings }),
-  };
+// Prints the section and adds it to docs/latency.md, unless every run failed.
+function saveReport(report: BenchReport, save: boolean): number {
   const section = formatReport(report);
   console.log(`\n${section}`);
 
-  const anyFinished = results.some((m) => m.rows.some((r) => r.runs.some((x) => x.ok)));
+  const anyFinished = report.models.some((m) => m.rows.some((r) => r.runs.some((x) => x.ok)));
   if (!anyFinished) {
     console.error('Every run failed, so docs/latency.md was not changed.');
     return 1;
   }
-  if (args.save) {
+  if (save) {
     const existing = existsSync(LATENCY_DOC) ? readFileSync(LATENCY_DOC, 'utf8') : null;
     writeFileSync(LATENCY_DOC, appendReport(existing, section));
     console.log('Added to docs/latency.md');
   }
   return 0;
+}
+
+// `--server claude` (PR 12.6): the same timing run through the Claude Code
+// helper, after checking Claude Code is ready, so no request is wasted.
+async function benchClaude(
+  bench: typeof BenchExplain,
+  args: ReturnType<typeof parseBenchArgs>,
+  platform: Parameters<typeof BenchExplain.createBench>[1],
+  ratings: BenchReport['ratings'],
+): Promise<number> {
+  const settings = bench.DEFAULT_SETTINGS;
+  const explainer = bench.createBench(settings.llmUrl, platform, {}, { runtime: nativeRuntime() });
+  let status: Awaited<ReturnType<Explainer['claudeStatus']>>;
+  try {
+    status = await explainer.claudeStatus();
+  } catch (error) {
+    throw new Error(
+      `Could not reach the Claude Code helper (${error instanceof Error ? error.message : error}). ` +
+        'Run "npm run helper:install" first.',
+      { cause: error },
+    );
+  }
+  if (status?.problem) throw new Error(`Claude Code is not ready: ${status.problem}`);
+  const samples = loadSamples();
+  const requests = samples.length * args.runs * args.models.length;
+  console.log(
+    `Benchmarking ${args.models.map(benchModelLabel).join(', ')} through Claude Code` +
+      `${status?.version ? ` ${status.version}` : ''}: ${samples.length} samples × ${args.runs} ` +
+      `${args.runs === 1 ? 'run' : 'runs'}. This sends ${requests} requests to Anthropic, which ` +
+      "count against your plan's usage limits.",
+  );
+  const startedAt = new Date();
+  const machine = await machineInfo(null);
+  const results = await timeSamples(explainer, args.models, samples, args.runs);
+  return saveReport(
+    {
+      startedAt,
+      machine,
+      llmUrl: 'Claude Code helper',
+      runsPerSample: args.runs,
+      temperature: settings.temperature,
+      maxResponseTokens: settings.maxResponseTokens,
+      models: results,
+      ...(ratings && { ratings }),
+      claude: { ...(status?.version && { version: status.version }) },
+    },
+    args.save,
+  );
 }
 
 main().then(
