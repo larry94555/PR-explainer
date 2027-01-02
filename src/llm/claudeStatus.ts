@@ -97,6 +97,39 @@ export interface ClaudeResultLike {
   lines?: readonly { status: string }[];
 }
 
+/** The kinds of error only a Claude request fails with. */
+const CLAUDE_KINDS: readonly (LlmErrorKind | undefined)[] = [
+  ...CLAUDE_PROBLEMS,
+  'claude-unavailable',
+  'claude-error',
+];
+
+/**
+ * Whether a result came from a Claude request (review on #90): an answer
+ * marked as sent to Anthropic, or a failure only Claude gives. The worker
+ * tells the Claude status only these, and Ollama's only the others, so a
+ * slow answer from before a switch never speaks for the server now picked.
+ */
+export function isClaudeResult(result: ClaudeResultLike & { sentTo?: unknown }): boolean {
+  if (result.status === 'failed') return CLAUDE_KINDS.includes(result.kind);
+  return result.sentTo === 'anthropic';
+}
+
+/**
+ * Which status a finished request is told to (review on #90): Claude's for
+ * a Claude result while Claude is in use, Ollama's for any other result
+ * while it is not, and neither for a result from the server not in use,
+ * such as a slow answer that started before a switch.
+ */
+export function statusFor(
+  result: ClaudeResultLike & { sentTo?: unknown },
+  usingClaude: boolean,
+): 'claude' | 'ollama' | 'neither' {
+  const claude = isClaudeResult(result);
+  if (claude) return usingClaude ? 'claude' : 'neither';
+  return usingClaude ? 'neither' : 'ollama';
+}
+
 /** What a request's result says about Claude: a problem, fine, or nothing. */
 export function claudeStateOfResult(result: ClaudeResultLike): ClaudeProblem | 'ok' | undefined {
   if (result.status === 'failed') return isProblem(result.kind) ? result.kind : undefined;
@@ -185,6 +218,8 @@ export function createClaudeStatus(deps: ClaudeStatusDeps): ClaudeStatusTracker 
   let current: ClaudeStatus = CLAUDE_OK;
   let cancelReset: (() => void) | undefined;
   let changedSinceStart = false;
+  // Bumped by clear(), so a check still running when Claude was left says nothing (review on #90).
+  let generation = 0;
 
   /** A usage limit whose reset time has passed. */
   const expired = (status: ClaudeStatus) =>
@@ -231,12 +266,14 @@ export function createClaudeStatus(deps: ClaudeStatusDeps): ClaudeStatusTracker 
     report: (result) => found(claudeStateOfResult(result), result.resetsAt),
     async check() {
       if (current.state === 'ok') return current;
+      const asked = generation;
       let state: ClaudeProblem | 'ok' | undefined;
       try {
         state = claudeStateOfCheck(await deps.check());
       } catch (error) {
         state = claudeStateOfCheck(undefined, error);
       }
+      if (asked !== generation) return current;
       // The helper cannot see the usage limit: one with a reset time stays
       // until then; without one, the next request says if it is still reached.
       if (current.state === 'usage-limit' && current.resetsAt !== undefined && state === 'ok') {
@@ -247,6 +284,7 @@ export function createClaudeStatus(deps: ClaudeStatusDeps): ClaudeStatusTracker 
       return current;
     },
     clear: () => {
+      generation++;
       changedSinceStart = true;
       set(CLAUDE_OK);
     },

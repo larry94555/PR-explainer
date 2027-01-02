@@ -1091,6 +1091,7 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
       }
       claudeNotice.hidden = true;
       previousServer = server;
+      askForSyncedBackground();
       return checkClaude();
     }
     return Promise.all([checkBuiltIn(), refreshModels()]).then(() => {});
@@ -1138,8 +1139,9 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
 
   // Whether this computer said yes to background work for Claude.
   let backgroundAccepted = false;
-  // The control the open question is about, and its value before the change.
-  let asking: { undo(): void } | undefined;
+  // The changes the open question is about, each with its undo: Keep off
+  // undoes them all, so no opt-in the user did not accept is saved (review on #90).
+  let asking: (() => void)[] | undefined;
 
   function fillClaudeBackground(settings: Settings): void {
     claudeHoverInput.checked = settings.claudeExplainOnHover;
@@ -1152,9 +1154,31 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   /** Turning one on for Claude asks once on this computer, then remembers the yes. */
   function askBackground(undo: () => void): void {
     if (backgroundAccepted) return;
-    asking = { undo };
+    asking = [...(asking ?? []), undo];
     claudeBackgroundNotice.hidden = false;
     claudeBackgroundCancel.focus();
+  }
+
+  /**
+   * Claude's hover or Explain ahead is on (synced from another computer)
+   * but this computer never said yes (review on #90): the service worker
+   * treats them as off, so the page asks now, and Keep off turns them off.
+   */
+  function askForSyncedBackground(): void {
+    if (backgroundAccepted || asking) return;
+    const hoverOn = claudeHoverInput.checked;
+    const aheadOn = claudeAheadSelect.value !== 'off';
+    if (hoverOn) {
+      askBackground(() => {
+        claudeHoverInput.checked = false;
+      });
+    }
+    if (aheadOn) {
+      askBackground(() => {
+        claudeAheadSelect.value = 'off';
+        claudeAheadSelect.dataset.previous = 'off';
+      });
+    }
   }
 
   async function acceptBackground(): Promise<void> {
@@ -1177,10 +1201,12 @@ export async function initOptionsPage(doc: Document, deps: OptionsPageDeps): Pro
   /** Keep off: the control goes back to what it was. */
   function cancelBackgroundQuestion(): void {
     if (!asking) return;
-    asking.undo();
+    // Latest first, so each goes back to what it was before the question.
+    for (const undo of asking.reverse()) undo();
     asking = undefined;
     claudeBackgroundNotice.hidden = true;
     if (formMatchesSaved()) showSaveStatus('');
+    else showSaveStatus(UNSAVED_TEXT, true);
   }
 
   claudeHoverInput.addEventListener('change', () => {

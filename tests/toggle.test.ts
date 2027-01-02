@@ -411,6 +411,18 @@ describe('Whole PR progress on the toolbar icon (PR 10.7)', () => {
       expect(shown.get(7)!.title!.includes(CLAUDE_LINE)).toBe(false);
     });
 
+    it('names hover and Explain ahead while either is on for Claude (review on #90)', async () => {
+      const { storage } = fakeStorage();
+      const { action, shown } = fakeTabAction();
+      const toggle = setupToolbarToggle({ action, storage });
+      await toggle.showClaude(true, true);
+      expect(shown.get('all')!.title!.split('\n')[0]).toBe(
+        'Using Claude: code you click, and code explained on hover or ahead, is sent to Anthropic',
+      );
+      await toggle.showClaude(true, false);
+      expect(shown.get('all')!.title!.split('\n')[0]).toBe(CLAUDE_LINE);
+    });
+
     it('does not say so with Ollama', async () => {
       const { storage } = fakeStorage();
       const { action, shown } = fakeTabAction();

@@ -122,7 +122,8 @@
           <p class="hint">
             How much of the file and the PR description each request may carry. Leave empty for
             32000, which keeps each request light on your plan's usage limits; raise it, up to
-            200000, to send more. Long code is trimmed to fit.
+            200000, to send more. Long code is trimmed to fit, and a long chat leaves out its oldest
+            questions and answers.
           </p>
           <p class="error" data-error-for="claudeContextTokens" role="alert"></p>
         </div>
@@ -343,6 +344,10 @@
             How many explanations are sent to Ollama together. More than 1 only helps when Ollama is
             set to run several (OLLAMA_NUM_PARALLEL), and usually only on a GPU: on a CPU each
             answer gets slower and a click waits longer. A click always goes first.
+          </p>
+          <p id="claude-requests-note" class="note" data-claude-only hidden>
+            With Claude, one explanation runs at a time whatever this says, so background work never
+            uses your plan's limits in parallel.
           </p>
           <p class="error" data-error-for="requestsAtOnce" role="alert"></p>
         </div>

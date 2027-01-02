@@ -303,6 +303,33 @@ describe('background work with Claude (review on #88)', () => {
     expect((await run(ahead, 'on-screen', true)).sent).toBe(true);
   });
 
+  it('sends none of the Whole PR work still queued once Claude is on Lines on screen (review on #90)', async () => {
+    const screen: Settings = { ...CLAUDE, explainAhead: 'screen' };
+    for (const priority of ['near-screen', 'rest']) {
+      for (const hunk of [false, true]) {
+        const env = setup([part(1), part(2), part(3)].join('\n'));
+        // Queued under Whole PR, run after the switch to Lines on screen.
+        const deps: ExplainDeps = { ...env.deps, getSettings: async () => screen };
+        const result = hunk
+          ? await createHunkExplainHandler(deps)(ask(), { priority })
+          : await createExplainHandler(deps)(
+              { context: LINES[0]!.context, pr: PR, cause: 'ahead' },
+              { priority },
+            );
+        expect(result).toMatchObject({ status: 'failed' });
+        expect(env.chatStream).not.toHaveBeenCalled();
+      }
+    }
+    // Whole PR itself still sends them.
+    const env = setup([part(1), part(2), part(3)].join('\n'));
+    const deps: ExplainDeps = {
+      ...env.deps,
+      getSettings: async () => ({ ...CLAUDE, explainAhead: 'pr' }),
+    };
+    await createHunkExplainHandler(deps)(ask(), { priority: 'rest' });
+    expect(env.chatStream).toHaveBeenCalled();
+  });
+
   it('sends no hunk to Claude', async () => {
     const env = switching();
     await env.deps.getSettings();

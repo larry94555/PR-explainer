@@ -275,10 +275,19 @@ describe('settings', () => {
       expect(backgroundAllowed(hover, 'hovered')).toBe(true);
       expect(backgroundAllowed(hover, 'on-screen')).toBe(false);
       expect(claudeBackgroundOff(hover)).toBe(false);
-      const ahead = { ...off, explainAhead: 'screen' as const };
-      expect(backgroundAllowed(ahead, 'hovered')).toBe(false);
+      // Lines on screen: code on screen only, never what Whole PR queued (review on #90).
+      const screen = { ...off, explainAhead: 'screen' as const };
+      expect(backgroundAllowed(screen, 'hovered')).toBe(false);
+      expect(backgroundAllowed(screen, 'on-screen')).toBe(true);
+      expect(backgroundAllowed(screen, 'near-screen')).toBe(false);
+      expect(backgroundAllowed(screen, 'rest')).toBe(false);
+      const pr = { ...off, explainAhead: 'pr' as const };
       for (const priority of ['on-screen', 'near-screen', 'rest']) {
-        expect(backgroundAllowed(ahead, priority)).toBe(true);
+        expect(backgroundAllowed(pr, priority)).toBe(true);
+      }
+      // Anything else is refused with Claude.
+      for (const priority of ['background', 'press', '', 'later']) {
+        expect(backgroundAllowed({ ...pr, explainOnHover: true }, priority)).toBe(false);
       }
       expect(claudeBackgroundOff({ ...off, modelServer: 'ollama' })).toBe(false);
     });

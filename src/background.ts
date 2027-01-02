@@ -45,7 +45,12 @@ import { isSameModel } from './llm/types';
 import { createWarmup } from './llm/warmup';
 import { ClaudeCodeClient } from './llm/claudeCodeClient';
 import { CLAUDE_RETURN_ALARM, createClaudeReturn } from './llm/claudeReturn';
-import { createClaudeStatus, type ClaudeResultLike } from './llm/claudeStatus';
+import {
+  createClaudeStatus,
+  isClaudeResult,
+  statusFor,
+  type ClaudeResultLike,
+} from './llm/claudeStatus';
 import { MessageRouter } from './messaging/router';
 import { createRatings } from './ratings';
 import { listenForChatPorts, listenForExplainPorts } from './messaging/streamPort';
@@ -62,6 +67,7 @@ import {
   CLAUDE_BACKGROUND_CONSENT_KEY,
   CLAUDE_CONSENT_KEY,
   claudeBackgroundOff,
+  claudeConcurrency,
   claudeConsentsOf,
   CLAUDE_MODE_KEY,
   claudeModeOf,
@@ -239,7 +245,9 @@ const savedQueue = createSavedQueue<ExplainPayload>({
     ),
 });
 const explainQueue = createPrefetchQueue<ExplainPayload, ExplainResult | HunkResult>({
-  concurrency: () => requestsAtOnce.current(),
+  // With Claude, one explanation at a time, whatever Requests at once says,
+  // so background work never uses the plan in parallel (review on #90).
+  concurrency: () => claudeConcurrency(usingClaude, requestsAtOnce.current()),
   onChange: () => savedQueue.changed(),
   // Every answer and failure says whether Ollama is up (PR 11.6).
   // A click that failed while Ollama is down may offer the built-in model (PR 11.13).
@@ -294,7 +302,7 @@ const backgroundPause = createBackgroundPause({
 const claudeStatus = createClaudeStatus({
   storage: chrome.storage.local,
   check: () => new ClaudeCodeClient().status(),
-  onChange: (status) => explainQueue.setPaused(status.state !== 'ok', 'claude-status'),
+  onChange: () => applyPauses(),
 });
 // Use Ollama until then (PR 12.5): back to Claude when the limit resets.
 const claudeReturn = createClaudeReturn({
@@ -309,6 +317,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 void claudeReturn.resume();
 // Whether Claude is in use here, so results are told to the Claude status.
 let usingClaude = false;
+// The Ollama status's state, as its onChange last said.
+let ollamaState = 'unknown';
 // With Claude, background jobs wait and only clicks run (review on #88),
 // unless Explain on hover or Explain ahead is on for Claude (PR 12.5):
 // followed as Model server and those settings (synced) or this computer's
@@ -317,8 +327,10 @@ const followClaudePause = async () => {
   const settings = await workerSettings();
   usingClaude = settings.modelServer === 'claude';
   explainQueue.setPaused(claudeBackgroundOff(settings), 'claude');
+  applyPauses();
   // The toolbar button's tooltip says code is sent to Anthropic (PR 12.4).
-  void toolbar.showClaude(usingClaude);
+  // It also names hover and Explain ahead while either is on for Claude (review on #90).
+  void toolbar.showClaude(usingClaude, usingClaude && !claudeBackgroundOff(settings));
   if (!usingClaude) claudeStatus.clear();
   await chrome.storage.local.set({ [CLAUDE_MODE_KEY]: claudeModeOf(settings) });
 };
@@ -341,6 +353,18 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     void claudeReturn.forget();
   }
 });
+/**
+ * The Ollama and Claude pauses, each only for the server in use (review on
+ * #90): Ollama down never holds Claude's work, nor a Claude banner Ollama's.
+ */
+function applyPauses(): void {
+  const claudeProblem = usingClaude && claudeStatus.current().state !== 'ok';
+  explainQueue.setPaused(claudeProblem, 'claude-status');
+  explainQueue.setPaused(
+    !usingClaude && (ollamaState === 'down' || ollamaState === 'model-missing'),
+    'ollama',
+  );
+}
 /** Whether any tab shows a GitHub PR (a tab's URL is read for GitHub only). */
 async function prTabOpen(): Promise<boolean> {
   return (await chrome.tabs.query({ url: 'https://github.com/*/*/pull/*' })).length > 0;
@@ -376,7 +400,8 @@ const ollamaStatus = createOllamaStatus({
     }
   },
   onChange: (status) => {
-    explainQueue.setPaused(status.state === 'down' || status.state === 'model-missing', 'ollama');
+    ollamaState = status.state;
+    applyPauses();
   },
   onRecover: () => {
     console.info('[PR Explainer] Ollama is back: warming up the model');
@@ -384,12 +409,13 @@ const ollamaStatus = createOllamaStatus({
   },
 });
 /** Tells the Ollama status what a request found, and hands its result on. */
-function noteResult<R extends ResultLike & ClaudeResultLike>(result: R): R {
-  // A Claude request says nothing about Ollama, and the other way round (PR 12.5).
-  if (usingClaude) {
-    claudeStatus.report(result);
-    return result;
-  }
+function noteResult<R extends ResultLike & ClaudeResultLike & { sentTo?: unknown }>(result: R): R {
+  // Told to the status of the server the request went to, and only while
+  // that server is in use (PR 12.5, review on #90): a slow answer from
+  // before a switch speaks for neither.
+  const to = statusFor(result, usingClaude);
+  if (to === 'claude') claudeStatus.report(result);
+  if (to !== 'ollama') return result;
   const found = stateOfResult(result);
   if (found) ollamaStatus.report(found);
   return result;
@@ -398,8 +424,12 @@ function noteResult<R extends ResultLike & ClaudeResultLike>(result: R): R {
  * The same for a chat answer. A Chat model of its own says only whether
  * Ollama answers, not whether the explanation model is installed (review on #75).
  */
-async function noteChatResult<R extends ResultLike & ClaudeResultLike>(result: R): Promise<R> {
-  if (usingClaude || !hasOwnChatModel(await getSettings())) return noteResult(result);
+async function noteChatResult<R extends ResultLike & ClaudeResultLike & { sentTo?: unknown }>(
+  result: R,
+): Promise<R> {
+  if (isClaudeResult(result) || usingClaude || !hasOwnChatModel(await getSettings())) {
+    return noteResult(result);
+  }
   ollamaStatus.reportOtherModel(stateOfResult(result));
   return result;
 }

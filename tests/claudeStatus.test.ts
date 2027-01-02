@@ -5,6 +5,8 @@ import {
   claudeStateOfCheck,
   claudeStateOfResult,
   createClaudeStatus,
+  isClaudeResult,
+  statusFor,
   toClaudeStatus,
   type ClaudeStatus,
 } from '../src/llm/claudeStatus';
@@ -166,6 +168,46 @@ describe('the Claude status (PR 12.5)', () => {
     await old.status.ready;
     expect(old.status.current()).toEqual(CLAUDE_OK);
     expect(old.data[CLAUDE_STATUS_KEY]).toEqual(CLAUDE_OK);
+  });
+
+  it('tells Claude results from Ollama ones, so a slow answer from before a switch speaks for neither (review on #90)', () => {
+    expect(isClaudeResult({ status: 'done', sentTo: 'anthropic' })).toBe(true);
+    expect(isClaudeResult({ status: 'hunk', sentTo: 'anthropic', lines: [] })).toBe(true);
+    for (const kind of ['usage-limit', 'helper-missing', 'claude-error'] as const) {
+      expect(isClaudeResult({ status: 'failed', kind })).toBe(true);
+    }
+    // An Ollama answer, an Ollama failure, or a failure that names no server.
+    expect(isClaudeResult({ status: 'done' })).toBe(false);
+    expect(isClaudeResult({ status: 'hunk', lines: [{ status: 'done' }] })).toBe(false);
+    expect(isClaudeResult({ status: 'failed', kind: 'connection' })).toBe(false);
+    expect(isClaudeResult({ status: 'failed' })).toBe(false);
+  });
+
+  it('tells a delayed result to neither status after a switch, in both directions (review on #90)', () => {
+    const ollamaAnswer = { status: 'done' };
+    const claudeLimit = { status: 'failed', kind: 'usage-limit' as const };
+    const claudeAnswer = { status: 'done', sentTo: 'anthropic' };
+    // A slow Ollama answer that ends after the switch to Claude cannot clear Claude's banner.
+    expect(statusFor(ollamaAnswer, true)).toBe('neither');
+    expect(statusFor(claudeLimit, true)).toBe('claude');
+    // A slow Claude failure that ends after the switch to Ollama cannot pause Ollama's work.
+    expect(statusFor(claudeLimit, false)).toBe('neither');
+    expect(statusFor(claudeAnswer, false)).toBe('neither');
+    expect(statusFor(ollamaAnswer, false)).toBe('ollama');
+    expect(statusFor({ status: 'failed', kind: 'connection' as const }, false)).toBe('ollama');
+  });
+
+  it('ignores a check still running when Claude was left (review on #90)', async () => {
+    let answer!: (reply: StatusReply) => void;
+    const { status, data } = setup({ check: () => new Promise((done) => (answer = done)) });
+    await status.ready;
+    status.report({ status: 'failed', kind: 'helper-missing' });
+    const checking = status.check();
+    status.clear();
+    answer({ ...READY, problem: 'signed-out' });
+    await checking;
+    expect(status.current()).toEqual(CLAUDE_OK);
+    expect(data[CLAUDE_STATUS_KEY]).toEqual(CLAUDE_OK);
   });
 
   it('clears on demand, for a move off Claude', async () => {

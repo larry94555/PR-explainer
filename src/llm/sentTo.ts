@@ -31,6 +31,13 @@ export function readSentTo(value: unknown): { sentTo?: SentTo } {
 export const TOOLBAR_CLAUDE_TITLE = 'Using Claude: code you click is sent to Anthropic';
 
 /**
+ * The same line while Explain on hover or Explain ahead is on for Claude
+ * (review on #90), when code you have not clicked is sent too.
+ */
+export const TOOLBAR_CLAUDE_BACKGROUND_TITLE =
+  'Using Claude: code you click, and code explained on hover or ahead, is sent to Anthropic';
+
+/**
  * The model a request went to, and where, sent with the reply's first piece
  * (review on #89), so text on screen is never shown without it.
  */

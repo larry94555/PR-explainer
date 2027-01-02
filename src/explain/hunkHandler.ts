@@ -15,7 +15,7 @@
 import { promptBudget, thinkOption } from '../llm/contextSize';
 import { describeLlmError, llmErrorKind, llmErrorResetsAt } from '../llm/describeLlmError';
 import { chooseNumCtx } from '../llm/numCtx';
-import { sentToOf } from '../llm/sentTo';
+import { sentToOf, type SentTo } from '../llm/sentTo';
 import type { LlmErrorKind, LlmTimings } from '../llm/types';
 import { createRoundTripLog } from '../net/roundTrips';
 import { backgroundAllowed } from '../settings';
@@ -66,6 +66,8 @@ export type HunkResult =
       lines: { label: string; status: HunkLineStatus }[];
       /** The model that answered, when it was asked. */
       model?: string;
+      /** Set when the hunk went to Anthropic (review on #90). */
+      sentTo?: SentTo;
       timings?: LlmTimings;
       trace?: WorkerTrace;
     }
@@ -212,6 +214,8 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
     const result = (extra: Partial<Extract<HunkResult, { status: 'hunk' }>> = {}): HunkResult => ({
       status: 'hunk',
       lines: hunk.lines.map((line, i) => ({ label: line.label, status: statuses[i]! })),
+      // Where it went (review on #90), so the worker tells the right status.
+      ...sentToOf(settings),
       ...extra,
       trace: trace(),
     });

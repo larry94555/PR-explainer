@@ -639,18 +639,29 @@ export async function saveClaudeBackgroundConsent(local: StorageAreaLike): Promi
 /**
  * Whether a queue job may run with these worker settings (review on #88):
  * with Claude, clicks (and Regenerate, a click) always do; a hovered line
- * only with Explain on hover on, and Explain ahead's lines and hunks only
- * with Explain ahead on (PR 12.5). serverSettings turns both off with Claude
- * until this computer accepted background work for it.
+ * only with Explain on hover on; code on screen only with Explain ahead on
+ * either choice; and the rest of the PR (`near-screen` and `rest`, which only
+ * Whole PR asks for) only with Whole PR (PR 12.5, review on #90), so a job
+ * queued under Whole PR never goes to Claude under Lines on screen. Any
+ * other priority (a press, or none given) is refused. serverSettings turns
+ * both off with Claude until this computer accepted background work for it.
  */
 export function backgroundAllowed(
   settings: Pick<Settings, 'modelServer' | 'explainOnHover' | 'explainAhead'>,
   priority: string,
 ): boolean {
   if (settings.modelServer !== 'claude' || priority === 'click') return true;
-  if (priority === 'hovered') return settings.explainOnHover;
-  if (priority === 'press') return false;
-  return settings.explainAhead !== 'off';
+  switch (priority) {
+    case 'hovered':
+      return settings.explainOnHover;
+    case 'on-screen':
+      return settings.explainAhead !== 'off';
+    case 'near-screen':
+    case 'rest':
+      return settings.explainAhead === 'pr';
+    default:
+      return false;
+  }
 }
 
 /** Whether every background job waits with these worker settings: Claude with both off (PR 12.5). */
@@ -665,6 +676,15 @@ export function claudeBackgroundOff(
 /** Why a background job did not run with Claude. */
 export const CLAUDE_BACKGROUND_OFF =
   'Explain on hover and Explain ahead are off for Claude unless you turn them on in the settings.';
+
+/**
+ * How many explanations the queue runs at once (review on #90): one with
+ * Claude, whatever Requests at once says, so background work never uses the
+ * plan's limits in parallel; Requests at once otherwise.
+ */
+export function claudeConcurrency(usingClaude: boolean, requestsAtOnce: number): number {
+  return usingClaude ? 1 : requestsAtOnce;
+}
 
 /** Requests at once as stored, or the default when it is not a valid value. */
 export function requestsAtOnceOf(stored: unknown): number {

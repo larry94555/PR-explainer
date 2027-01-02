@@ -2391,6 +2391,56 @@ describe('options page Claude (PR 12.3)', () => {
       });
     });
 
+    it('Keep off undoes every change the question was about (review on #90)', async () => {
+      const deps = accepted();
+      const page = await initOptionsPage(document, deps);
+      await tick(hover());
+      await choose(ahead(), 'pr');
+      expect(question().hidden).toBe(false);
+      $('claude-background-cancel').click();
+      await flush();
+      expect(hover().checked).toBe(false);
+      expect(ahead().value).toBe('off');
+      await page.save();
+      expect(await deps.getSettings()).toMatchObject({
+        claudeExplainOnHover: false,
+        claudeExplainAhead: 'off',
+      });
+    });
+
+    it('asks at once for settings synced on from a computer that said yes, and Keep off turns them off (review on #90)', async () => {
+      const deps = accepted({
+        ...ON_CLAUDE,
+        claudeExplainOnHover: true,
+        claudeExplainAhead: 'screen',
+      });
+      const page = await initOptionsPage(document, deps);
+      expect(question().hidden).toBe(false);
+      expect(hover().checked).toBe(true);
+      await page.save();
+      expect(deps.saveSettings).not.toHaveBeenCalled();
+      $('claude-background-cancel').click();
+      await flush();
+      expect(hover().checked).toBe(false);
+      expect(ahead().value).toBe('off');
+      expect(text('save-status')).toContain('Unsaved changes');
+      await page.save();
+      expect(await deps.getSettings()).toMatchObject({
+        claudeExplainOnHover: false,
+        claudeExplainAhead: 'off',
+      });
+    });
+
+    it('keeps synced settings as they are once Turn on is pressed here', async () => {
+      const deps = accepted({ ...ON_CLAUDE, claudeExplainAhead: 'pr' });
+      await initOptionsPage(document, deps);
+      expect(question().hidden).toBe(false);
+      $('claude-background-accept').click();
+      await flush();
+      expect(deps.claude.acceptBackground).toHaveBeenCalledTimes(1);
+      expect(ahead().value).toBe('pr');
+    });
+
     it('does not ask when this computer said yes before', async () => {
       const deps = accepted();
       deps.claude.backgroundConsent.mockResolvedValue(true);

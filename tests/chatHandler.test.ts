@@ -1,3 +1,4 @@
+import { chatTokens, fitChatToBudget } from '../src/chat/chatBudget';
 import { createChatHandler, isChatMessages } from '../src/chat/chatHandler';
 import { createLlmClient } from '../src/llm/createClient';
 import { createLoadedWindowMemory } from '../src/llm/loadedWindow';
@@ -334,5 +335,79 @@ describe('chat handler with a Chat model of its own (PR 9.14)', () => {
     expect(result.status).toBe('failed');
     expect(JSON.stringify(result)).toContain('qwen2.5-coder:7b');
     expect(JSON.stringify(result)).not.toContain('1.5b');
+  });
+});
+
+describe('Claude chat within the prompt budget (PR 12.5, review on #90)', () => {
+  const long = (words: number) => 'word '.repeat(words);
+  // A chat about code, then 30 long earlier turns, then the question.
+  const chat = (turns: number, questionWords = 5): ChatMessage[] => [
+    { role: 'system', content: 'You help review a PR.' },
+    { role: 'user', content: 'Explain this code.' },
+    { role: 'assistant', content: '## What it does\nA.' },
+    ...Array.from({ length: turns }, (_, i): ChatMessage[] => [
+      { role: 'user', content: `Question ${i}. ${long(800)}` },
+      { role: 'assistant', content: `Answer ${i}. ${long(800)}` },
+    ]).flat(),
+    { role: 'user', content: `The question now. ${long(questionWords)}` },
+  ];
+
+  function claudeSetup(contextTokens: number, modelServer: Settings['modelServer'] = 'claude') {
+    const chatStream = vi.fn<
+      (messages: ChatMessage[], options: ChatOptions) => AsyncGenerator<string, ChatStreamEnd>
+    >(async function* () {
+      yield 'ok';
+      return { model: 'haiku', doneReason: 'stop' };
+    });
+    const client = { chatStream } as unknown as LlmClient;
+    const handler = createChatHandler({
+      getSettings: async () => ({ ...DEFAULT_SETTINGS, modelServer, model: 'haiku' }),
+      createClient: () => client,
+      platform: 'windows',
+      contextTokens: async () => contextTokens,
+    });
+    return { handler, chatStream };
+  }
+
+  it('keeps the code, its explanation and the question, and leaves out the oldest turns', async () => {
+    const messages = chat(30);
+    expect(chatTokens(messages)).toBeGreaterThan(32_000);
+    const { handler, chatStream } = claudeSetup(32_000);
+    await expect(handler({ messages })).resolves.toMatchObject({ status: 'done' });
+    const sent = chatStream.mock.calls[0]![0];
+    expect(chatTokens(sent)).toBeLessThanOrEqual(32_000 - 1024);
+    expect(sent.slice(0, 3)).toEqual(messages.slice(0, 3));
+    expect(sent.at(-1)).toEqual(messages.at(-1));
+    // The newest earlier turns are kept, the oldest go, and turns still alternate.
+    expect(sent.at(-2)!.content).toMatch(/^Answer 29\./);
+    expect(sent.some((m) => m.content.startsWith('Question 0.'))).toBe(false);
+    sent.slice(1).forEach((m, i) => expect(m.role).toBe(i % 2 === 0 ? 'user' : 'assistant'));
+  });
+
+  it('sends a short chat whole, and a raised Context size keeps more', async () => {
+    const short = chat(2);
+    const a = claudeSetup(32_000);
+    await a.handler({ messages: short });
+    expect(a.chatStream.mock.calls[0]![0]).toEqual(short);
+    const b = claudeSetup(200_000);
+    await b.handler({ messages: chat(30) });
+    expect(b.chatStream.mock.calls[0]![0]).toHaveLength(chat(30).length);
+  });
+
+  it('sends nothing when the question alone is over the budget', async () => {
+    const { handler, chatStream } = claudeSetup(32_000);
+    const result = await handler({ messages: chat(0, 40_000) });
+    expect(result).toMatchObject({
+      status: 'failed',
+      message: expect.stringContaining('too long'),
+    });
+    expect(chatStream).not.toHaveBeenCalled();
+  });
+
+  it('leaves an Ollama chat to Ollama, which trims it with num_ctx', async () => {
+    const { handler, chatStream } = claudeSetup(4096, 'ollama');
+    await handler({ messages: chat(30) });
+    expect(chatStream.mock.calls[0]![0]).toEqual(chat(30));
+    expect(fitChatToBudget(chat(1), 1_000_000)?.dropped).toBe(0);
   });
 });

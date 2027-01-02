@@ -1,3 +1,4 @@
+import { claudeConcurrency } from '../src/settings';
 import type { Provenance } from '../src/llm/sentTo';
 import {
   createPrefetchQueue,
@@ -240,6 +241,14 @@ describe('paused while Ollama is down (PR 11.6)', () => {
 });
 
 describe('paused for Claude (PR 12.5)', () => {
+  it('runs one job at a time with Claude, even with Requests at once saved as 4 (review on #90)', () => {
+    expect(claudeConcurrency(true, 4)).toBe(1);
+    expect(claudeConcurrency(false, 4)).toBe(4);
+    const env = setup({ concurrency: () => claudeConcurrency(true, 4) });
+    for (const name of ['a', 'b', 'c']) void env.queue.add(env.job(name));
+    expect(env.live()).toHaveLength(1);
+  });
+
   it('holds background work while the Claude banner shows, and still runs a click', async () => {
     const env = setup();
     env.queue.setPaused(true, 'claude-status');

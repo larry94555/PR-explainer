@@ -22,7 +22,13 @@
 // src/llm/loadedWindow.ts), so the next explanation knows how the model is
 // loaded without asking /api/ps.
 
-import { thinkOption, type ContextSizer, type ThinkingCheck } from '../llm/contextSize';
+import { fitChatToBudget } from './chatBudget';
+import {
+  promptBudget,
+  thinkOption,
+  type ContextSizer,
+  type ThinkingCheck,
+} from '../llm/contextSize';
 import {
   describeLlmError,
   llmErrorKind,
@@ -117,9 +123,26 @@ export function createChatHandler(deps: ChatDeps) {
       await deps.thinking?.(settings, signal, undefined, roundTrips),
       settings.letModelThink,
     );
+    // Claude Code takes no context size, so a Claude chat is kept within the
+    // prompt budget here (review on #90, src/chat/chatBudget.ts).
+    let messages = payload.messages;
+    if (settings.modelServer === 'claude' && contextTokens !== undefined) {
+      const fitted = fitChatToBudget(
+        messages,
+        promptBudget(contextTokens, chatResponseTokens(settings)),
+      );
+      if (!fitted) {
+        return {
+          status: 'failed',
+          message: `This chat is too long for Claude's ${contextTokens}-token Context size.`,
+          fix: 'Press **New chat** and ask again, or raise **Context size** in the settings.',
+        };
+      }
+      messages = fitted.messages;
+    }
     const windowTicket = deps.loadedWindow?.start(settings, contextTokens);
     try {
-      const stream = deps.createClient(settings, { roundTrips }).chatStream(payload.messages, {
+      const stream = deps.createClient(settings, { roundTrips }).chatStream(messages, {
         model: settings.model,
         temperature: settings.temperature,
         maxResponseTokens: chatResponseTokens(settings),
