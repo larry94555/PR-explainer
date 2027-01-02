@@ -13,6 +13,8 @@ import {
   RATINGS_KEY,
   ratingsExport,
   ratingsFileName,
+  isClaudeVersionOf,
+  ratingCounts,
   sameModel,
   toRating,
   type Rating,
@@ -272,6 +274,68 @@ describe('how often answers were liked (PR 11.12)', () => {
     expect(sameModel('llama3:latest', 'llama3')).toBe(true);
     expect(sameModel('llama3:8b', 'llama3')).toBe(false);
     expect(likedShare(rated('llama3', 2, 0), 'llama3:latest')).toEqual({ liked: 2, total: 2 });
+  });
+
+  it('counts every version Claude Code answered with under its alias, for Claude only (PR 12.6)', () => {
+    const from = (server: Rating['server'], list: Rating[]) => list.map((r) => ({ ...r, server }));
+    expect(isClaudeVersionOf('claude-haiku-5-5', 'haiku')).toBe(true);
+    expect(isClaudeVersionOf('claude-haiku-4-5-20251001', 'haiku')).toBe(true);
+    expect(isClaudeVersionOf('claude-sonnet-5-6', 'haiku')).toBe(false);
+    expect(isClaudeVersionOf('claude-haikus', 'haiku')).toBe(false);
+    // The Ollama rule is unchanged: a Claude alias is not a version of it.
+    expect(sameModel('claude-haiku-5-5', 'haiku')).toBe(false);
+    const claude = [
+      ...from('claude', rated('claude-haiku-5-5', 7, 1, 'click')),
+      // Cut off before Claude Code named its model, so it kept the alias.
+      ...from('claude', rated('haiku', 1, 1, 'hunk')),
+      ...from('claude', rated('claude-sonnet-5-6', 4, 0, 'chat')),
+      ...from('claude', rated('claude-haiku-4-5', 0, 2, 'click')),
+    ];
+    expect(likedShare(claude, 'haiku', undefined, 'claude')).toEqual({ liked: 8, total: 12 });
+    expect(formatLiked(likedShare(claude, 'haiku', undefined, 'claude'))).toBe('67% (12)');
+    expect(likedShare(claude, 'sonnet', ['chat'], 'claude')).toEqual({ liked: 4, total: 4 });
+    expect(likedShare(claude, 'opus', undefined, 'claude')).toEqual({ liked: 0, total: 0 });
+    expect(modelLiked(claude, 'haiku', 'claude').all).toEqual({ liked: 8, total: 12 });
+  });
+
+  it('keeps a local model named like a Claude alias apart from Claude (review on #91)', () => {
+    const list: Rating[] = [
+      ...rated('haiku', 3, 0).map((r) => ({ ...r, server: 'local' as const })),
+      ...rated('haiku', 0, 2).map((r) => ({ ...r, server: 'claude' as const })),
+      ...rated('claude-haiku-5-5', 0, 1).map((r) => ({ ...r, server: 'claude' as const })),
+    ];
+    expect(likedShare(list, 'haiku')).toEqual({ liked: 3, total: 3 });
+    expect(likedShare(list, 'haiku:latest', undefined, 'local')).toEqual({ liked: 3, total: 3 });
+    expect(likedShare(list, 'haiku', undefined, 'claude')).toEqual({ liked: 0, total: 3 });
+  });
+
+  it('counts ratings saved before they said where they came from only when the name is clear', () => {
+    // An older export: a full Claude name is Claude's; a bare "haiku" could be local, so not Claude's.
+    const legacy = [...rated('claude-opus-5-6', 2, 0), ...rated('haiku', 1, 1)];
+    expect(likedShare(legacy, 'opus', undefined, 'claude')).toEqual({ liked: 2, total: 2 });
+    expect(likedShare(legacy, 'haiku', undefined, 'claude')).toEqual({ liked: 0, total: 0 });
+    expect(likedShare(legacy, 'haiku')).toEqual({ liked: 1, total: 2 });
+    expect(ratingCounts({ model: 'claude-opus-5-6' }, 'opus', 'claude')).toBe(true);
+    // No older rating counts for both: a full Claude name is Claude's alone, even
+    // against a local model of that name (review on #91).
+    expect(ratingCounts({ model: 'claude-haiku-5-5' }, 'claude-haiku-5-5', 'local')).toBe(false);
+    expect(ratingCounts({ model: 'claude-haiku-5-5' }, 'claude-haiku-5-5:latest')).toBe(false);
+    expect(ratingCounts({ model: 'claude-haiku-5-5' }, 'haiku', 'claude')).toBe(true);
+    // A local model with that name still gets the ratings that say they are local.
+    expect(ratingCounts({ model: 'claude-haiku-5-5', server: 'local' }, 'claude-haiku-5-5')).toBe(
+      true,
+    );
+    expect(ratingCounts({ model: 'claude-haiku-5-5', server: 'local' }, 'haiku', 'claude')).toBe(
+      false,
+    );
+  });
+
+  it('keeps where an answer came from, and only the two places it knows', () => {
+    const base = rated('m', 1, 0)[0]!;
+    expect(toRating({ ...base, server: 'claude' })).toMatchObject({ server: 'claude' });
+    expect(toRating({ ...base, server: 'local' })).toMatchObject({ server: 'local' });
+    expect(toRating({ ...base, server: 'elsewhere' })).not.toHaveProperty('server');
+    expect(toRating(base)).not.toHaveProperty('server');
   });
 });
 

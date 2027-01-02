@@ -422,7 +422,12 @@ describe('createFileContextLoader', () => {
 describe('private repositories (file read from its github.com page)', () => {
   const fixtures = resolve(import.meta.dirname, 'fixtures');
   const page = readFileSync(resolve(fixtures, 'github-blob-page.html'), 'utf8');
-  const source = readFileSync(resolve(fixtures, 'github-blob-page.badge.ts.txt'), 'utf8');
+  // Git on Windows can check the fixture out with CRLF line endings; the page's
+  // embedded lines have none, so compare with LF.
+  const source = readFileSync(resolve(fixtures, 'github-blob-page.badge.ts.txt'), 'utf8').replace(
+    /\r\n/g,
+    '\n',
+  );
 
   it("reads the file's lines from the page's embedded data", () => {
     expect(fileFromBlobPage(page)).toBe(source.replace(/\n$/, ''));

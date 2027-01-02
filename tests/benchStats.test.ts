@@ -4,6 +4,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   AHEAD_SHARE_GOAL,
+  answeredBy,
+  benchModelLabel,
   AHEAD_TABLE_HEADER,
   aheadFailures,
   appendReport,
@@ -381,6 +383,7 @@ describe('parseBenchArgs', () => {
       ahead: false,
       byHunk: false,
       wholePr: false,
+      server: 'ollama',
     });
   });
 
@@ -402,6 +405,7 @@ describe('parseBenchArgs', () => {
       ahead: false,
       byHunk: false,
       wholePr: false,
+      server: 'ollama',
     });
   });
 
@@ -1407,5 +1411,127 @@ describe('the whole-PR mode', () => {
       const run = await prefetchWholePr([], fakeModel().ask);
       expect(run).toMatchObject({ stopped: false, answered: [], failures: [] });
     });
+  });
+});
+
+describe('Claude in the report (PR 12.6)', () => {
+  const claudeReport: BenchReport = {
+    startedAt: new Date(2027, 0, 2, 9, 30),
+    machine: {
+      os: 'Windows 11 Home (10.0.26100)',
+      cpu: 'CPU (16 threads)',
+      ramBytes: 32 * 1024 ** 3,
+      gpus: ['AMD Radeon 780M'],
+    },
+    llmUrl: 'Claude Code helper',
+    runsPerSample: 1,
+    temperature: 0.2,
+    maxResponseTokens: 1024,
+    claude: { version: '2.1.358' },
+    models: [
+      {
+        model: 'haiku',
+        contextTokens: 32000,
+        rows: [
+          {
+            sample: 'Short line',
+            runs: [
+              ok(2600, {
+                firstTokenMs: 1400,
+                model: 'claude-haiku-5-5',
+                timings: { totalMs: 2400, promptTokens: 900, answerTokens: 120 },
+              }),
+            ],
+          },
+        ],
+      },
+      {
+        model: 'opus',
+        contextTokens: 32000,
+        rows: [
+          {
+            sample: 'Short line',
+            runs: [ok(8800, { firstTokenMs: 3100, model: 'claude-opus-5-6' })],
+          },
+        ],
+      },
+    ],
+  };
+
+  it('names Claude Code instead of Ollama, and no temperature', () => {
+    const text = formatReport(claudeReport);
+    expect(text).toContain('## 2027-01-02 09:30 · Claude Haiku, Claude Opus\n');
+    expect(text).toContain(
+      '- **Model server:** Claude (your subscription), through Claude Code 2.1.358 started by the ' +
+        'helper for each request, so each time includes starting Claude Code',
+    );
+    expect(text).not.toContain('**Ollama:**');
+    expect(text).not.toContain('**GPU:**');
+    expect(text).not.toContain('temperature');
+    expect(text).toContain('- **Settings:** answers up to 1024 tokens, 1 run per sample');
+    expect(text).toContain(
+      '- **Against the 2 s goal:** Claude Haiku did not (median 2.6 s); Claude Opus did not (median 8.8 s).',
+    );
+  });
+
+  it('gives each model a table, headed by its alias, with its label and the model that answered', () => {
+    const text = formatReport(claudeReport);
+    expect(text).toContain(
+      '### haiku (Claude Haiku, context up to 32000 tokens, answered by claude-haiku-5-5)\n',
+    );
+    expect(text).toContain(
+      '### opus (Claude Opus, context up to 32000 tokens, answered by claude-opus-5-6)\n',
+    );
+    expect(text).toContain('| Short line | 1 | 2.6 s | 2.6 s | 1.4 s |');
+    // npm run bench:history reads the rows by the alias, as with Ollama's models.
+    expect(parseSection(text).map((r) => r.model)).toEqual(['haiku', 'opus']);
+  });
+
+  it('puts ratings named by the Claude model beside its alias', () => {
+    const rating = (id: number, model: string, up: boolean): Rating => ({
+      id: `c${id}`,
+      rating: up ? 'up' : 'down',
+      model,
+      kind: 'click',
+      length: 100,
+      elapsedMs: 2000,
+      ratedAt: id,
+    });
+    const list = [
+      ...[...Array(10)].map((_, i) => rating(i, 'claude-haiku-5-5', i < 9)),
+      rating(20, 'claude-opus-5-6', true),
+      rating(21, 'qwen2.5-coder:7b', true),
+      // A local model named haiku (review on #91): one rated now, one from an older export.
+      { ...rating(22, 'haiku', false), server: 'local' as const },
+      rating(23, 'haiku', false),
+      { ...rating(24, 'haiku', true), server: 'claude' as const },
+    ];
+    const text = formatReport({ ...claudeReport, ratings: { file: 'r.json', list } });
+    expect(text).toContain('| Claude Haiku | 2.6 s | 91% (11) | 91% (11) | – | – |');
+    expect(text).toContain('| Claude Opus | 8.8 s | – (1) | – (1) | – | – |');
+    // In an Ollama report, the local haiku gets its own ratings and none of Claude's.
+    const local = formatLikedTable(
+      [{ model: 'haiku', rows: [{ sample: 's', runs: [ok(900)] }] }],
+      list,
+    );
+    expect(local).toContain('| haiku | 900 ms | – (2) |');
+  });
+
+  it('keeps an Ollama model as it is', () => {
+    expect(benchModelLabel('qwen2.5-coder:7b')).toBe('qwen2.5-coder:7b');
+    expect(benchModelLabel('sonnet', true)).toBe('Claude Sonnet');
+    // A local model named like a Claude alias keeps its name outside a Claude report (review on #91).
+    expect(benchModelLabel('sonnet')).toBe('sonnet');
+    expect(formatReport({ ...claudeReport, claude: undefined })).toContain('### haiku (context');
+    expect(
+      answeredBy({
+        model: 'qwen2.5-coder:7b',
+        rows: [{ sample: 's', runs: [ok(1, { model: 'qwen2.5-coder:7b' })] }],
+      }),
+    ).toBeUndefined();
+  });
+
+  it('describes --server claude in the intro of a new docs/latency.md', () => {
+    expect(LATENCY_DOC_INTRO).toContain('npm run bench -- --server claude');
   });
 });

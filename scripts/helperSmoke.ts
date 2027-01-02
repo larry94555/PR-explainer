@@ -5,12 +5,12 @@
 //   node scripts/helperSmoke.ts status
 //
 // It finds the helper where Chrome would (the manifest file, or on Windows
-// the registry key that names it), starts the program the manifest names,
-// sends one request with a 4-byte length in front, and prints the replies.
+// the registry key that names it), starts the program the manifest names
+// (both in scripts/helperRuntime.ts since PR 12.6), sends one request with a
+// 4-byte length in front, and prints the replies.
 
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { existsSync, readFileSync } from 'node:fs';
 import {
   CLAUDE_MODELS,
   MessageReader,
@@ -18,19 +18,7 @@ import {
   type ClaudeModel,
   type HostReply,
 } from '../helper/claudeHost.ts';
-import { planForThisComputer } from '../helper/install.ts';
-
-/** The registered manifest's path, or null when Chrome would not find the helper. */
-function registeredManifest(): string | null {
-  const plan = planForThisComputer();
-  if (plan.registryKey) {
-    const query = spawnSync('reg', ['query', plan.registryKey, '/ve'], { encoding: 'utf8' });
-    if (query.status !== 0) return null;
-    const path = /REG_SZ\s+(.+)$/m.exec(query.stdout)?.[1]?.trim();
-    return path && existsSync(path) ? path : null;
-  }
-  return existsSync(plan.manifestPath) ? plan.manifestPath : null;
-}
+import { registeredManifest, startHelper } from './helperRuntime.ts';
 
 function main(args: string[]): void {
   const [first, ...rest] = args;
@@ -53,18 +41,7 @@ function main(args: string[]): void {
     console.error('The helper is not registered with Chrome. Run npm run helper:install.');
     process.exit(1);
   }
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
-    path: string;
-    allowed_origins: string[];
-  };
-  const origin = manifest.allowed_origins[0] ?? '';
-  // Chrome passes the caller's origin as the first argument; Windows runs a .cmd through cmd.exe.
-  const child =
-    process.platform === 'win32'
-      ? spawn('cmd.exe', ['/d', '/s', '/c', `""${manifest.path}" ${origin}"`], {
-          windowsVerbatimArguments: true,
-        })
-      : spawn(manifest.path, [origin]);
+  const child = startHelper(manifestPath);
   child.stderr.pipe(process.stderr);
 
   runSmoke(child, request).then((code) => process.exit(code));

@@ -36,6 +36,13 @@ request, never wait for one to finish). Its conclusion says whether most clicks 
 instant after 5 minutes, only after 15, or not yet, and what the numbers say about **Requests at
 once** and the per-PR limit.
 
+`npm run bench -- --server claude [haiku|sonnet|opus ...]` (roadmap PR 12.6) times Claude Haiku,
+Sonnet and Opus (or the ones named) through the Claude Code helper, the way the extension reaches
+them, one run of each sample unless `--runs` says more, since every request counts against the
+plan's usage limits. Its tables read like the Ollama ones: **First token** includes starting
+Claude Code, and **Load**, **Tokens/s** and the think columns are dashes, since Claude Code does
+not report them.
+
 ## Latency report 2026-11-02 03:49
 
 Every step below ran `npm run bench` (3 runs per sample) with the code as it was when that PR merged, one after another on this computer, each starting with the model unloaded. Times are the median, and the slowest run, of every sample. Keeping the model loaded (8.3) mostly helps the first click after a pause, which back-to-back runs do not show, and Explain on hover (8.7) hides time while you read rather than cutting it.

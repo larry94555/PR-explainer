@@ -120,7 +120,7 @@ Each roadmap PR marks itself **Done** here (and in its heading) in the PR itself
 | 12.3 | Pick Ollama or Claude, and Opus, Sonnet or Haiku | Medium | ✅ Done ([#88](https://github.com/larry94555/PR-explainer/pull/88)) |
 | 12.4 | Say clearly when code leaves the laptop | Small | ✅ Done ([#89](https://github.com/larry94555/PR-explainer/pull/89)) |
 | 12.5 | Fit Ollama-only features to Claude | Medium | ✅ Done ([#90](https://github.com/larry94555/PR-explainer/pull/90)) |
-| 12.6 | Claude models in the Speed test and ratings | Small | Not started |
+| 12.6 | Claude models in the Speed test and ratings | Small | ✅ Done ([#91](https://github.com/larry94555/PR-explainer/pull/91)) |
 
 ## Milestone overview
 
@@ -1455,16 +1455,30 @@ At 6.4 tokens per second, 2 seconds is about 12 tokens, so `deepseek-r1:7b` on t
   3. Rest the pointer on a line and confirm nothing is explained ahead. Turn on **Explain on hover** in the settings, accept the question, and confirm hovering now starts a request. Switch to Ollama and confirm the Ollama hover setting is as it was.
   4. Run `npm run helper:uninstall`, click a line, and confirm one banner says the helper is missing, with the command. Install it again, click again, and confirm the banner goes away.
 
-### PR 12.6: Claude models in the Speed test and ratings (Small)
+### PR 12.6: Claude models in the Speed test and ratings (Small) ✅ Done
+- **Status:** Done ([#91](https://github.com/larry94555/PR-explainer/pull/91)). Changes from the plan: `npm run bench -- --server claude` runs each sample once unless `--runs` says more. A rating now says whether the answer came from Claude or this computer, and for Claude an alias (`haiku`) counts every version of it (`claude-haiku-5-5`), so a local model with the same name keeps its own ratings; of the ratings saved before, only full Claude names count for Claude. The bench reaches the helper through a new `scripts/helperRuntime.ts`, Chrome's native messaging in Node. Changing Model server stops a running Speed test (review on #91).
 - **Why it's needed:** Haiku, Sonnet and Opus differ a lot in speed and depth, and the Speed test and ratings (PRs 9.9, 11.11 and 11.12) are how this project decides which model to use. They should show the Claude models next to the local ones.
 - **Problem it solves:** With Claude picked, the Speed test times one short explanation on each of the three models (it says first that this sends three requests and counts against the plan's limits), shows each one's time to the first word and to the whole answer, and its **Liked** share from ratings, which now name the Claude model. **Use this model** sets the explanation model. `npm run bench -- --server claude` times the three models through the helper and adds them to `docs/latency.md` beside the Ollama models, so the report shows what Claude costs in time.
-- **Unit tests added:** `speedTest.test.ts` checks the three Claude models are timed, the warning before it starts, and Use this model. `ratings.test.ts` checks ratings named by the Claude model and their Liked share. `benchArgs.test.ts` and `benchStats.test.ts` check `--server claude` and its rows in the report.
-- **Screenshots:** the Speed test table with the three Claude models, light and dark.
+- **Unit tests added:** `speedTest.test.ts` checks the three Claude models are timed to the first word and the end, with nothing loaded, a failure and Stop. `optionsPage.test.ts` checks the question before anything is sent, Claude's table and Liked, Use this model (including when Claude is not the saved server), and that changing Model server stops a test and hides its late answers. `ratings.test.ts` checks Claude aliases and versions, a local model of the same name, and older ratings. `benchArgs.test.ts` and `benchStats.test.ts` check `--server claude` and its section. `helperRuntime.test.ts` checks the Node runtime against a stand-in helper.
+- **Screenshots:** the question before the Speed test, [light](screenshots/pr-12.6/1-warning-light.png) and [dark](screenshots/pr-12.6/1-warning-dark.png); the Speed test table with the three Claude models, [light](screenshots/pr-12.6/2-results-light.png) and [dark](screenshots/pr-12.6/2-results-dark.png); after **Use this model** on Sonnet ([3](screenshots/pr-12.6/3-use-this-model-light.png)). Taken from the settings page with a stand-in helper, so the times are made up.
 - **How to test (Windows 11, Command Prompt):**
-  1. Run `npm install` if you have not since the last pull, then `npm test`. Confirm all tests pass. Run `npm run lint` and `npm run build` and confirm both succeed.
-  2. With Claude picked, click **Speed test** on the settings page, confirm the warning, and confirm a row for each of Haiku, Sonnet and Opus with its times.
-  3. Rate a few Claude answers, run the Speed test again, and confirm the **Liked** column counts them.
-  4. Run `npm run bench -- --server claude` and confirm `docs/latency.md` gains rows for the three models.
+  1. Get the code and build it, in the repo folder:
+     ```
+     git checkout main
+     git pull
+     npm install
+     npm test
+     npm run lint
+     npm run build
+     ```
+     Confirm all tests pass, lint and build succeed, and the build ends with `✓ built in ...`.
+  2. If you have not already, install the Claude Code helper once with `npm run helper:install`, and make sure Claude Code is signed in (`claude auth status` shows your Pro or Max plan; if not, run `claude auth login`).
+  3. Open `chrome://extensions`. The **PR Explainer** card must be the one loaded from this repo's **`dist`** folder and show the ID `kpjpnmckhfhoegcdicafkolfiapiadll` (turn on **Developer mode** at the top right to see IDs). If the card shows another ID or folder, remove it and use **Load unpacked** on the `dist` folder. Then click the card's **reload** icon (circular arrow). Close any settings tab that was already open.
+  4. On the card, click **Details**, then **Extension options**. Claude is not in the **Model** list: it is the third choice of **Model server**, at the top of the page. Set **Model server** to **Claude (your subscription)**, read the notice and press **Use Claude**. Confirm the page says Claude Code is ready, and **Model** now lists Claude Haiku, Claude Sonnet and Claude Opus.
+  5. Scroll down to **Speed** and click **Speed test**. Confirm a question says it sends three requests to Anthropic. Click **Cancel** and confirm nothing runs; click **Speed test** again and then **Run Speed test**. Confirm a row for each of Claude Haiku, Sonnet and Opus with **First word** and **Time**.
+  6. Rate a few Claude answers on a PR (reload the PR tab first), run the Speed test again, and confirm the **Liked** column counts them.
+  7. Click **Use this model** on Sonnet and confirm **Model** at the top now says Claude Sonnet.
+  8. Run `npm run bench -- --server claude` and confirm it says how many requests it will send, then that `docs/latency.md` gains a section with the three models.
 
 ---
 

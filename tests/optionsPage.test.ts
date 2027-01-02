@@ -1391,9 +1391,10 @@ describe('options page Speed section (PR 8.6)', () => {
       });
 
     it('has a Liked column before the action', () => {
-      const head = [...$<HTMLTableElement>('speed-results').tHead!.rows[0]!.cells].map((c) =>
-        c.textContent?.trim(),
-      );
+      // The columns Ollama shows; First word is Claude's (PR 12.6).
+      const head = [...$<HTMLTableElement>('speed-results').tHead!.rows[0]!.cells]
+        .filter((c) => !c.hasAttribute('data-claude-only'))
+        .map((c) => c.textContent?.trim());
       expect(head.slice(4, 5)).toEqual(['Liked']);
     });
 
@@ -2162,11 +2163,11 @@ describe('options page Claude (PR 12.3)', () => {
     expect(shown('[data-ollama-only]').every((s) => !s)).toBe(true);
     expect(shown('[data-claude-only]').every(Boolean)).toBe(true);
     // Explain on hover and Explain ahead are Ollama's; Claude has its own (PR 12.5).
-    for (const id of ['llmUrl', 'keepAliveMinutes', 'speed-test', 'measure', 'explainOnHover']) {
+    for (const id of ['llmUrl', 'keepAliveMinutes', 'gpu-status', 'measure', 'explainOnHover']) {
       expect($(id).closest('[data-ollama-only]')).not.toBeNull();
     }
-    // Hover wait, Max response length and Save stay.
-    for (const id of ['hoverWaitMs', 'maxResponseTokens', 'save']) {
+    // Hover wait, Max response length, Save and the Speed test (PR 12.6) stay.
+    for (const id of ['hoverWaitMs', 'maxResponseTokens', 'save', 'speed-test', 'speed-results']) {
       expect($(id).closest('[data-ollama-only]')).toBeNull();
     }
 
@@ -2461,6 +2462,430 @@ describe('options page Claude (PR 12.3)', () => {
       input.value = '1000';
       await page.save();
       expect(errorFor('claudeContextTokens')).toContain('32000');
+    });
+  });
+
+  describe('Speed test with Claude (PR 12.6)', () => {
+    const rows = () =>
+      [...$<HTMLTableElement>('speed-results').tBodies[0]!.rows].map((r) =>
+        [...r.cells].map((c) => c.textContent),
+      );
+    const columns = () =>
+      [...$<HTMLTableElement>('speed-results').tHead!.rows[0]!.cells]
+        .filter((c) => !c.hidden)
+        .map((c) => c.textContent?.trim());
+    const warning = () => $('speed-claude-notice');
+
+    // Each Claude model writes its first word after `first` ms and ends after `total` ms.
+    const TIMES: Record<string, { first: number; total: number; name: string }> = {
+      haiku: { first: 1200, total: 2500, name: 'claude-haiku-5-5' },
+      sonnet: { first: 1800, total: 5200, name: 'claude-sonnet-5-6' },
+      opus: { first: 2600, total: 9100, name: 'claude-opus-5-6' },
+    };
+    function timedClaude() {
+      let t = 0;
+      const asked: string[] = [];
+      const client = fakeClient({
+        chatStream: vi.fn(async function* (_messages, options) {
+          const model = options.model!;
+          asked.push(model);
+          const { first, total, name } = TIMES[model]!;
+          const started = t;
+          t = started + first;
+          yield 'What: ';
+          t = started + total;
+          yield 'it works.';
+          return { model: name, doneReason: 'stop' };
+        }),
+      });
+      return { client, asked, now: () => t };
+    }
+    const setup = (rated: Rating[] = [], saved: Settings = ON_CLAUDE) => {
+      const claude = timedClaude();
+      const deps = {
+        ...fakeDeps(fakeClient(), saved, [], rated, claude.client, true),
+        now: claude.now,
+      };
+      return { deps, claude };
+    };
+
+    it('says it sends three requests before it sends any, and Cancel sends none', async () => {
+      const { deps, claude } = setup();
+      const page = await initOptionsPage(document, deps);
+      expect($('speed-test').closest<HTMLElement>('section')!.hidden).toBe(false);
+      expect(warning().hidden).toBe(true);
+
+      await page.speedTest();
+      expect(warning().hidden).toBe(false);
+      expect(warning().getAttribute('role')).toBe('alertdialog');
+      const says = (warning().textContent ?? '').replace(/\s+/g, ' ');
+      for (const part of [
+        'three requests to Anthropic',
+        'Claude Haiku, Claude Sonnet and Claude Opus',
+        'no code from your PRs',
+        "count against your plan's usage limits",
+      ]) {
+        expect(says).toContain(part);
+      }
+      expect(document.activeElement?.id).toBe('speed-claude-cancel');
+      expect(claude.asked).toEqual([]);
+
+      $<HTMLButtonElement>('speed-claude-cancel').click();
+      await flush();
+      expect(warning().hidden).toBe(true);
+      expect(claude.asked).toEqual([]);
+      expect(deps.claude.client).not.toHaveBeenCalled();
+      expect($('speed-results').hidden).toBe(true);
+    });
+
+    it('times Haiku, Sonnet and Opus to the first word and the whole answer', async () => {
+      const { deps, claude } = setup();
+      const page = await initOptionsPage(document, deps);
+      deps.createClient.mockClear();
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+
+      expect(warning().hidden).toBe(true);
+      expect(claude.asked).toEqual(['haiku', 'sonnet', 'opus']);
+      // Ollama is never asked.
+      expect(deps.createClient).not.toHaveBeenCalled();
+      expect(columns()).toEqual(['Model', 'First word', 'Time', 'Liked', 'Action']);
+      expect(rows()).toEqual([
+        ['Claude Haiku', '1.2 s', '2.5 s', '–', 'In use'],
+        ['Claude Sonnet', '1.8 s', '5.2 s', '–', 'Use this model'],
+        ['Claude Opus', '2.6 s', '9.1 s', '–', 'Use this model'],
+      ]);
+      const haiku = $<HTMLTableElement>('speed-results').tBodies[0]!.rows[0]!.cells[0]!;
+      expect(haiku.title).toBe('Answered by claude-haiku-5-5');
+      expect(text('speed-status')).toBe('Fastest: Claude Haiku (2.5 s, first word after 1.2 s).');
+    });
+
+    it('counts ratings named by the Claude model that wrote them in Liked', async () => {
+      const rate = (model: string, up: number, down: number, server?: Rating['server']) =>
+        [...Array(up + down)].map((_, i): Rating => ({
+          id: `${model}-${server}-${i}`,
+          rating: i < up ? 'up' : 'down',
+          model,
+          kind: 'click',
+          length: 200,
+          elapsedMs: 2000,
+          ratedAt: 1_000 + i,
+          ...(server && { server }),
+        }));
+      const { deps } = setup([
+        ...rate('claude-haiku-5-5', 6, 2, 'claude'),
+        // Cut off before Claude Code named its model, so it kept the alias.
+        ...rate('haiku', 2, 0, 'claude'),
+        // Saved before ratings said where they came from: the full name is clearly Claude's.
+        ...rate('claude-sonnet-5-6', 3, 0),
+        // A local model named haiku (review on #91), rated now and in an older export.
+        ...rate('haiku', 0, 4, 'local'),
+        ...rate('haiku', 0, 3),
+        ...rate('qwen2.5-coder:7b', 9, 1, 'local'),
+      ]);
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      const liked = rows().map((r) => [r[0], r[3]]);
+      expect(liked).toEqual([
+        ['Claude Haiku', '80% (10)Line 80% (10)'],
+        ['Claude Sonnet', '– (3)Line – (3)'],
+        ['Claude Opus', '–'],
+      ]);
+    });
+
+    it('Use this model saves only the explanation model', async () => {
+      const { deps } = setup();
+      const page = await initOptionsPage(document, deps);
+      $<HTMLInputElement>('maxResponseTokens').value = '300';
+      $('maxResponseTokens').dispatchEvent(new Event('input', { bubbles: true }));
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      const sonnetRow = $<HTMLTableElement>('speed-results').tBodies[0]!.rows[1]!;
+      sonnetRow.querySelector('button')!.click();
+      await flush();
+
+      expect(deps.saveSettings).toHaveBeenCalledWith({ claudeModel: 'sonnet' });
+      expect($<HTMLSelectElement>('claudeModel').value).toBe('sonnet');
+      expect(text('speed-status')).toBe('Now explaining with Claude Sonnet. Saved.');
+      expect(rows().map((r) => r[4])).toEqual(['Use this model', 'In use', 'Use this model']);
+      // The other change is still unsaved.
+      expect($<HTMLInputElement>('maxResponseTokens').value).toBe('300');
+      expect(text('save-top-status')).toBe(UNSAVED_TEXT);
+    });
+
+    it('lists a failed model with why, and goes on to the next', async () => {
+      const claude = timedClaude();
+      const inner = claude.client.chatStream;
+      claude.client.chatStream = vi.fn((messages, options) => {
+        if (options.model === 'opus') {
+          // eslint-disable-next-line require-yield
+          return (async function* () {
+            throw new LlmError('usage-limit', 'You have reached your usage limit.');
+          })();
+        }
+        return inner(messages, options);
+      }) as LlmClient['chatStream'];
+      const deps = {
+        ...fakeDeps(fakeClient(), ON_CLAUDE, [], [], claude.client, true),
+        now: claude.now,
+      };
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      expect(rows().at(-1)).toEqual([
+        'Claude Opus',
+        'Failed: You have reached your usage limit.',
+        '–',
+        '',
+      ]);
+    });
+
+    it("shows each server's own results: switching to Ollama clears Claude's", async () => {
+      const { deps } = setup();
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      expect($('speed-results').hidden).toBe(false);
+      await pick('ollama');
+      expect($('speed-results').hidden).toBe(true);
+      expect(text('speed-status')).toBe('');
+      expect(columns()).toEqual(['Model', 'Time', 'Tokens/s', 'Runs on', 'Liked', 'Action']);
+    });
+
+    // A request that answers only when the test says so (review on #91).
+    function held() {
+      let answer: () => void = () => {};
+      const waiting = new Promise<void>((done) => (answer = done));
+      return { waiting, answer: () => answer() };
+    }
+
+    it('stops a Claude test when Model server leaves Claude, and shows nothing it answers late', async () => {
+      const gate = held();
+      const asked: string[] = [];
+      const claude = fakeClient({
+        chatStream: vi.fn(async function* (_messages, options) {
+          asked.push(options.model!);
+          await gate.waiting;
+          yield 'late';
+          return { model: 'claude-haiku-5-5', doneReason: 'stop' };
+        }),
+      });
+      const deps = fakeDeps(fakeClient(), ON_CLAUDE, [], [], claude, true);
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      const running = page.runClaudeSpeedTest();
+      await flush();
+      expect(asked).toEqual(['haiku']);
+      expect($('speed-stop').hidden).toBe(false);
+
+      await pick('ollama');
+      expect(rows()).toEqual([]);
+      expect($('speed-results').hidden).toBe(true);
+      expect(text('speed-status')).toBe('');
+      expect($<HTMLButtonElement>('speed-test').disabled).toBe(false);
+      expect($('speed-stop').hidden).toBe(true);
+
+      gate.answer();
+      await running;
+      // Sonnet and Opus were never sent, and Haiku's late answer is not shown.
+      expect(asked).toEqual(['haiku']);
+      expect(rows()).toEqual([]);
+      expect(text('speed-status')).toBe('');
+      expect(columns()).toEqual(['Model', 'Time', 'Tokens/s', 'Runs on', 'Liked', 'Action']);
+    });
+
+    it('stops an Ollama test when Model server turns to Claude, and shows nothing it answers late', async () => {
+      const gate = held();
+      const chat = vi.fn(async (_messages: unknown, options: { model: string }) => {
+        await gate.waiting;
+        return { content: 'ok', model: options.model };
+      });
+      const ollama = fakeClient({ chat: chat as LlmClient['chat'] });
+      const claude = timedClaude();
+      const deps = fakeDeps(ollama, SAVED, [], [], claude.client, true);
+      const page = await initOptionsPage(document, deps);
+      const running = page.speedTest();
+      await vi.waitFor(() => expect(chat).toHaveBeenCalledTimes(1));
+
+      await pick('claude');
+      expect($('speed-results').hidden).toBe(true);
+      expect($<HTMLButtonElement>('speed-test').disabled).toBe(false);
+
+      gate.answer();
+      await running;
+      // The second Ollama model was never asked, and nothing of the test is shown under Claude.
+      expect(chat).toHaveBeenCalledTimes(1);
+      expect(rows()).toEqual([]);
+      expect(text('speed-status')).toBe('');
+      expect(columns()).toEqual(['Model', 'First word', 'Time', 'Liked', 'Action']);
+      expect(claude.asked).toEqual([]);
+    });
+
+    it("says when Use this model saved only Claude's model, with Ollama still the saved server", async () => {
+      const claude = timedClaude();
+      // Claude was accepted on this computer before, but Ollama is saved.
+      const deps = {
+        ...fakeDeps(fakeClient(), SAVED, [], [], claude.client, true),
+        now: claude.now,
+      };
+      const page = await initOptionsPage(document, deps);
+      await pick('claude');
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      const sonnetRow = $<HTMLTableElement>('speed-results').tBodies[0]!.rows[1]!;
+      sonnetRow.querySelector('button')!.click();
+      await flush();
+
+      expect(deps.saveSettings).toHaveBeenCalledWith({ claudeModel: 'sonnet' });
+      expect(deps.saveSettings).not.toHaveBeenCalledWith(
+        expect.objectContaining({ modelServer: 'claude' }),
+      );
+      expect(text('speed-status')).toBe(
+        "Saved Claude Sonnet as Claude's model. Explanations still use Ollama until you save Model server as Claude.",
+      );
+      // Nothing is In use: the saved server is still Ollama.
+      expect(rows().map((r) => r[4])).toEqual([
+        'Use this model',
+        "Claude's model",
+        'Use this model',
+      ]);
+      // Model server is still an unsaved change; Claude's model is not.
+      expect(text('save-top-status')).toBe(UNSAVED_TEXT);
+      await page.save();
+      expect(deps.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ modelServer: 'claude', claudeModel: 'sonnet' }),
+      );
+    });
+
+    it('shows nothing unsaved after Use this model from a clean form (review on #91)', async () => {
+      const { deps } = setup();
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      expect(text('save-top-status')).toBe('');
+      $<HTMLTableElement>('speed-results').tBodies[0]!.rows[1]!.querySelector('button')!.click();
+      await flush();
+      expect($<HTMLSelectElement>('claudeModel').value).toBe('sonnet');
+      expect(text('save-top-status')).toBe('Saved.');
+    });
+
+    it('marks the model In use once Model server is saved as Claude (review on #91)', async () => {
+      const claude = timedClaude();
+      const deps = {
+        ...fakeDeps(fakeClient(), SAVED, [], [], claude.client, true),
+        now: claude.now,
+      };
+      const page = await initOptionsPage(document, deps);
+      await pick('claude');
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      $<HTMLTableElement>('speed-results').tBodies[0]!.rows[1]!.querySelector('button')!.click();
+      await flush();
+      expect(rows().map((r) => r[4])).toEqual([
+        'Use this model',
+        "Claude's model",
+        'Use this model',
+      ]);
+
+      await page.save();
+      expect(rows().map((r) => r[4])).toEqual(['Use this model', 'In use', 'Use this model']);
+      // The note that explanations still use Ollama is gone.
+      expect(text('speed-status')).toBe('');
+    });
+
+    it("clears Use this model's note when another model is saved, with Claude already saved (review on #91)", async () => {
+      const { deps } = setup();
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      $<HTMLTableElement>('speed-results').tBodies[0]!.rows[1]!.querySelector('button')!.click();
+      await flush();
+      expect(text('speed-status')).toBe('Now explaining with Claude Sonnet. Saved.');
+
+      const model = $<HTMLSelectElement>('claudeModel');
+      model.value = 'opus';
+      model.dispatchEvent(new Event('input', { bubbles: true }));
+      await page.save();
+      expect(text('speed-status')).toBe('');
+      expect(rows().map((r) => r[4])).toEqual(['Use this model', 'Use this model', 'In use']);
+    });
+
+    it("clears Ollama's Use this model note on a later Save too (review on #91)", async () => {
+      let t = 0;
+      const ollama = fakeClient({
+        listModels: vi.fn(async () => [
+          { name: 'qwen2.5-coder:7b' },
+          { name: 'qwen2.5-coder:1.5b' },
+        ]),
+        chat: vi.fn(async (_messages, options) => {
+          t += options.model === 'qwen2.5-coder:1.5b' ? 900 : 1800;
+          return { content: 'ok', model: options.model };
+        }),
+      });
+      const deps = { ...fakeDeps(ollama), now: () => t };
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      const small = [...$<HTMLTableElement>('speed-results').tBodies[0]!.rows].find((r) =>
+        r.cells[0]!.textContent!.startsWith('qwen2.5-coder:1.5b'),
+      )!;
+      small.querySelector('button')!.click();
+      await vi.waitFor(() =>
+        expect(text('speed-status')).toBe('Now using qwen2.5-coder:1.5b. Saved.'),
+      );
+
+      const select = $<HTMLSelectElement>('model');
+      select.value = 'qwen2.5-coder:7b';
+      select.dispatchEvent(new Event('input', { bubbles: true }));
+      await page.save();
+      expect(text('speed-status')).toBe('');
+      const inUse = rows().find((r) => r[5] === 'In use');
+      expect(inUse?.[0]).toBe('qwen2.5-coder:7b');
+    });
+
+    it('marks an Ollama model by what is saved, not by the form (review on #91)', async () => {
+      let t = 0;
+      const ollama = fakeClient({
+        chat: vi.fn(async (_messages, options) => {
+          t += options.model === 'llama3.2:3b' ? 900 : 1800;
+          return { content: 'ok', model: options.model };
+        }),
+      });
+      // Claude is saved; the form is switched to Ollama to time its models.
+      const deps = { ...fakeDeps(ollama, ON_CLAUDE, [], [], fakeClient(), true), now: () => t };
+      const page = await initOptionsPage(document, deps);
+      await pick('ollama');
+      await page.speedTest();
+      // Only the coding model is timed; it is Ollama's saved model, but Claude is the saved server.
+      expect(rows().map((r) => [r[0]!.replace(/Fastest.*/, ''), r[5]])).toEqual([
+        ['qwen2.5-coder:7b', "Ollama's model"],
+      ]);
+    });
+
+    it('clears Unsaved changes when Use this model saved the only change', async () => {
+      const { deps } = setup();
+      const page = await initOptionsPage(document, deps);
+      await page.speedTest();
+      await page.runClaudeSpeedTest();
+      // Pick Sonnet in the form, unsaved, then save it through Use this model.
+      const model = $<HTMLSelectElement>('claudeModel');
+      model.value = 'sonnet';
+      model.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(text('save-top-status')).toBe(UNSAVED_TEXT);
+      $<HTMLTableElement>('speed-results').tBodies[0]!.rows[1]!.querySelector('button')!.click();
+      await flush();
+      expect(text('save-top-status')).toBe('Saved.');
+    });
+
+    it('waits for Use Claude before it offers to send anything', async () => {
+      const deps = fakeDeps(fakeClient());
+      const page = await initOptionsPage(document, deps);
+      await pick('claude');
+      await page.speedTest();
+      expect(warning().hidden).toBe(true);
+      expect(text('speed-status')).toBe('Press Use Claude first.');
+      await page.runClaudeSpeedTest();
+      expect(deps.claude.client).not.toHaveBeenCalled();
     });
   });
 });

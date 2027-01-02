@@ -11,6 +11,8 @@ import {
   parseMeasurements,
   saveMeasurement,
   type Measurement,
+  CLAUDE_SPEED_TEST_MODELS,
+  CLAUDE_SPEED_TEST_WARNING,
   fastestUnderGoal,
   rankResults,
   runSpeedTest,
@@ -236,6 +238,121 @@ describe('runSpeedTest (PR 8.6)', () => {
       [1, 'b'],
       [2, undefined],
     ]);
+  });
+});
+
+describe('runSpeedTest with Claude (PR 12.6)', () => {
+  // Each model writes its first piece after `first` ms and ends after `total` ms.
+  function claudeClient(
+    times: Record<string, { first: number; total: number; name?: string; fail?: LlmError }>,
+    clock: { t: number },
+  ) {
+    const client: LlmClient = {
+      listModels: vi.fn(async () => []),
+      loadedModels: vi.fn(async () => []),
+      runningModels: vi.fn(async () => []),
+      loadedContextTokens: vi.fn(async () => undefined),
+      loadModel: vi.fn(async () => {}),
+      modelContext: vi.fn(async () => ({})),
+      chat: vi.fn(),
+      chatStream: vi.fn(async function* (_messages, options: ChatOptions) {
+        const m = times[options.model]!;
+        if (m.fail) throw m.fail;
+        const started = clock.t;
+        clock.t = started + m.first;
+        yield 'What: ';
+        clock.t = started + m.total;
+        yield 'a line.';
+        return { model: m.name ?? options.model, doneReason: 'stop' };
+      }),
+    };
+    return client;
+  }
+
+  it('lists the three Claude models, quickest first, and says what the test sends', () => {
+    expect(CLAUDE_SPEED_TEST_MODELS).toEqual(['haiku', 'sonnet', 'opus']);
+    expect(CLAUDE_SPEED_TEST_WARNING).toContain('three requests to Anthropic');
+    expect(CLAUDE_SPEED_TEST_WARNING).toContain("count against your plan's usage limits");
+  });
+
+  it('streams each answer, timing the first word and the whole answer, and loads nothing', async () => {
+    const clock = { t: 0 };
+    const client = claudeClient(
+      {
+        haiku: { first: 1200, total: 2500, name: 'claude-haiku-5-5' },
+        sonnet: { first: 1800, total: 5200 },
+        opus: { first: 2600, total: 9100, name: 'claude-opus-5-6' },
+      },
+      clock,
+    );
+    const results = await runSpeedTest(
+      options(client, clock, { models: CLAUDE_SPEED_TEST_MODELS, claude: true, current: 'haiku' }),
+    );
+    expect(results).toEqual([
+      { model: 'sonnet', status: 'done', totalMs: 5200, firstWordMs: 1800 },
+      {
+        model: 'opus',
+        status: 'done',
+        totalMs: 9100,
+        firstWordMs: 2600,
+        answeredBy: 'claude-opus-5-6',
+      },
+      {
+        model: 'haiku',
+        status: 'done',
+        totalMs: 2500,
+        firstWordMs: 1200,
+        answeredBy: 'claude-haiku-5-5',
+      },
+    ]);
+    expect(client.loadModel).not.toHaveBeenCalled();
+    expect(client.runningModels).not.toHaveBeenCalled();
+    expect(client.chat).not.toHaveBeenCalled();
+    expect(vi.mocked(client.chatStream).mock.calls[0]![1]).toMatchObject({
+      model: 'sonnet',
+      maxResponseTokens: 300,
+    });
+    expect(rankResults(results).map((r) => r.model)).toEqual(['haiku', 'sonnet', 'opus']);
+  });
+
+  it('marks a model that fails, such as at the usage limit, and goes on', async () => {
+    const clock = { t: 0 };
+    const client = claudeClient(
+      {
+        haiku: { first: 1000, total: 2000 },
+        sonnet: { first: 0, total: 0, fail: new LlmError('usage-limit', 'Usage limit reached.') },
+        opus: { first: 2000, total: 8000 },
+      },
+      clock,
+    );
+    const results = await runSpeedTest(
+      options(client, clock, { models: CLAUDE_SPEED_TEST_MODELS, claude: true }),
+    );
+    expect(results.map((r) => r.status)).toEqual(['done', 'failed', 'done']);
+    expect(results[1]).toEqual({
+      model: 'sonnet',
+      status: 'failed',
+      message: 'Usage limit reached.',
+    });
+  });
+
+  it('marks the rest stopped when stopped', async () => {
+    const clock = { t: 0 };
+    const stop = new AbortController();
+    const client = claudeClient({ haiku: { first: 1, total: 2 } }, clock);
+    // eslint-disable-next-line require-yield
+    vi.mocked(client.chatStream).mockImplementationOnce(async function* () {
+      stop.abort();
+      throw new LlmError('aborted', 'The request was cancelled.');
+    });
+    const results = await runSpeedTest(
+      options(client, clock, {
+        models: CLAUDE_SPEED_TEST_MODELS,
+        claude: true,
+        signal: stop.signal,
+      }),
+    );
+    expect(results.map((r) => r.status)).toEqual(['stopped', 'stopped', 'stopped']);
   });
 });
 
