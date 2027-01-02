@@ -1049,6 +1049,30 @@ describe('popup', () => {
       expect(row().textContent).toBe('Claude Haiku · sent to Anthropic');
     });
 
+    it('names Claude as the first text streams in, keeps it on Stop, and drops it on an error (review on #89)', () => {
+      const popup = openPopup(ANCHOR, { streamAnswers: true });
+      popup.showLoading('haiku');
+      popup.showAnsweredBy({ model: 'haiku', sentTo: 'anthropic' });
+      popup.showPartial('Adds a');
+      expect(row().textContent).toBe('Claude Haiku · sent to Anthropic');
+      shadow().querySelector<HTMLButtonElement>('button.stop')!.click();
+      expect(popup.state).toBe('stopped');
+      expect(row().textContent).toBe('Claude Haiku · sent to Anthropic');
+
+      const again = openPopup(ANCHOR);
+      again.showAnsweredBy({ model: 'haiku', sentTo: 'anthropic' });
+      again.showError('Usage limit reached.', 'Try later.');
+      expect(row().hidden).toBe(true);
+    });
+
+    it('names a local model as its text streams, with no mention of Anthropic', () => {
+      const popup = openPopup(ANCHOR, { streamAnswers: true });
+      popup.showAnsweredBy({ model: 'qwen2.5-coder:7b' });
+      popup.showPartial('Adds a');
+      expect(model().textContent).toBe('qwen2.5-coder:7b');
+      expect(row().hidden).toBe(true);
+    });
+
     it("names the Claude models as the service worker's claudeModelLabel does", () => {
       for (const name of [
         'haiku',

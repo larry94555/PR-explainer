@@ -19,6 +19,7 @@ import type {
   PortRuntime,
   StreamPortMessage,
 } from './protocol';
+import type { Provenance } from '../llm/sentTo';
 
 export const EXPLAIN_PORT: ExplainPortName = 'pr-explainer:explain';
 export const CHAT_PORT: ChatPortName = 'pr-explainer:chat';
@@ -51,7 +52,10 @@ function isStart(message: unknown): message is Start {
 function serveStreamPort<P, R>(
   port: PortLike,
   read: (start: Start) => P,
-  run: (payload: P, options: { signal: AbortSignal; onChunk(text: string): void }) => Promise<R>,
+  run: (
+    payload: P,
+    options: { signal: AbortSignal; onChunk(text: string, provenance?: Provenance): void },
+  ) => Promise<R>,
 ): void {
   const controller = new AbortController();
   let open = true;
@@ -88,7 +92,8 @@ function serveStreamPort<P, R>(
     try {
       reply = run(read(message), {
         signal: controller.signal,
-        onChunk: (text) => send({ type: 'chunk', text }),
+        onChunk: (text, provenance) =>
+          send({ type: 'chunk', text, ...(provenance && { answeredBy: provenance }) }),
       });
     } catch (error) {
       fail(error);
@@ -137,6 +142,8 @@ export function serveExplainPort(port: PortLike, explain: StreamingExplain): voi
         // Groups the request's round trips in the debug log (PR 9.3); the
         // handler shortens it.
         ...(typeof message.debugId === 'string' && { debugId: message.debugId }),
+        // Started on the mouse press (PR 11.1): held with Claude (review on #89).
+        ...(message.press === true && { press: true as const }),
         // The line's name and place in the PR, for the background queue (PR 10.3).
         ...(job && { job }),
         // Every changed line of a hunk, for one request (PR 10.5). Read like

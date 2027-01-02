@@ -22,6 +22,9 @@ export const EXPLAIN_SENT_TITLE =
   "the function it sits in, and the PR's title and description. " +
   "Your Claude account's terms and privacy settings apply.";
 
+/** Under the chat's header while any answer in it went to Anthropic (review on #89). */
+export const CHAT_SENT_LINE = 'This chat was sent to Anthropic';
+
 /** The chat's tooltip on a Claude answer: what was sent. */
 export const CHAT_SENT_TITLE =
   'Sent to Anthropic through your Claude Code: your question, the code this chat is about, ' +

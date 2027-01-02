@@ -195,17 +195,24 @@ export function createSidePanelLink(deps: SidePanelLinkDeps): SidePanelLink {
     let isOpen = true;
     let busy = false;
     let subject: ChatSubject = options.subject;
-    let answeredBy: AnsweredBy | undefined = options.answeredBy;
     let entries: SidePanelEntry[] = [];
     let nextId = 0;
     const views: ChatMessageView[] = [];
 
-    const addMessage = (role: ChatRole, text: string, send = true): ChatMessageView => {
+    const addMessage = (
+      role: ChatRole,
+      text: string,
+      send = true,
+      answeredBy?: AnsweredBy,
+    ): ChatMessageView => {
       const id = nextId++;
-      const entry = { kind: 'message' as const, id, role, text } as Extract<
-        SidePanelEntry,
-        { kind: 'message' }
-      >;
+      const entry = {
+        kind: 'message' as const,
+        id,
+        role,
+        text,
+        ...(answeredBy && { answeredBy }),
+      } as Extract<SidePanelEntry, { kind: 'message' }>;
       entries.push(entry);
       const element = doc.createElement('div');
       element.textContent = text;
@@ -230,9 +237,14 @@ export function createSidePanelLink(deps: SidePanelLinkDeps): SidePanelLink {
           entry.status = 'stopped';
           post({ type: 'stopped', id });
         },
+        setAnsweredBy(by) {
+          if (!isOpen) return;
+          entry.answeredBy = by;
+          post({ type: 'answeredBy', id, answeredBy: by });
+        },
       };
       views.push(view);
-      if (send) post({ type: 'add', id, role, text });
+      if (send) post({ type: 'add', id, role, text, ...(answeredBy && { answeredBy }) });
       return view;
     };
     const addNote = (text: string) => {
@@ -241,7 +253,7 @@ export function createSidePanelLink(deps: SidePanelLinkDeps): SidePanelLink {
     };
     for (const message of options.messages ?? []) {
       if (message.role === 'note') entries.push({ kind: 'note', text: message.text });
-      else addMessage(message.role, message.text, false);
+      else addMessage(message.role, message.text, false, message.answeredBy);
     }
 
     const panel: SidePanelChat = {
@@ -257,8 +269,8 @@ export function createSidePanelLink(deps: SidePanelLinkDeps): SidePanelLink {
       get messages() {
         return [...views];
       },
-      addMessage(role, text) {
-        return addMessage(role, text, isOpen);
+      addMessage(role, text, answeredBy) {
+        return addMessage(role, text, isOpen, answeredBy);
       },
       addNote(text) {
         if (isOpen) addNote(text);
@@ -273,11 +285,6 @@ export function createSidePanelLink(deps: SidePanelLinkDeps): SidePanelLink {
         if (!isOpen) return;
         subject = next;
         post({ type: 'subject', subject: next });
-      },
-      setAnsweredBy(next) {
-        if (!isOpen) return;
-        answeredBy = next;
-        post({ type: 'answeredBy', ...(next && { answeredBy: next }) });
       },
       setBusy(next) {
         busy = next;
@@ -300,7 +307,6 @@ export function createSidePanelLink(deps: SidePanelLinkDeps): SidePanelLink {
           type: 'chat',
           opened,
           subject,
-          ...(answeredBy && { answeredBy }),
           entries: entries.map((entry) => ({ ...entry })),
           busy,
           streamAnswers: options.streamAnswers === true,

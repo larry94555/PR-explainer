@@ -78,8 +78,8 @@ Then fill in each tab.
 
 | Field | What to use |
 |---|---|
-| Name and summary | From the manifest (`PR Explainer`, "Explains code in GitHub pull requests using a local LLM."). The summary is limited to 132 characters. |
-| Description | What it does, that it needs **Ollama installed and running on the same computer**, which models work well, that it only works on github.com (not GitHub Enterprise Server), and a link to the setup guide. Base it on [features.md](features.md). |
+| Name and summary | From the manifest (`PR Explainer`, "Explains code in GitHub pull requests using a local LLM, or Claude through your own subscription if you pick it."). The summary is limited to 132 characters. |
+| Description | What it does, that it needs **Ollama installed and running on the same computer** (or Chrome's built-in model, or, optionally, Claude through the user's own Claude Code, which sends the code to Anthropic: see below), which models work well, that it only works on github.com (not GitHub Enterprise Server), and a link to the setup guide. Base it on [features.md](features.md). |
 | Category | Developer Tools. |
 | Icon | 128×128 PNG (already in `public/icons/icon128.png`; the store recommends 96×96 artwork with transparent padding). |
 | Screenshots | 1 to 5, at 1280×800 or 640×400. Good candidates: the popup on a diff, the chat panel, dark mode, and the settings page with a model picked. The PR screenshots under `docs/screenshots/` are a start but most are not at those sizes. |
@@ -90,18 +90,21 @@ Then fill in each tab.
 
 This tab is where most rejections come from. Answer it precisely.
 
-- **Single purpose:** "Explains code in GitHub pull requests, and answers questions about it, using an LLM running on the user's own computer."
+> **Claude (Milestone 12) changes these answers.** With **Model server** on **Claude (your subscription)**, the code the user clicks, the PR's title and description, and chat questions go to Anthropic through the user's own Claude Code (see [PRIVACY.md](../PRIVACY.md#when-you-pick-claude)). The answers below say so. Before a store release, also decide whether to offer Claude at all: Milestone 12 is built for the developer's own use, and Anthropic asks tools used by other people to use an API key rather than a subscription (see the roadmap's Milestone 12 and *Ideas after 1.0*). A store build without Claude would drop `nativeMessaging` and the Claude wording below.
+
+- **Single purpose:** "Explains code in GitHub pull requests, and answers questions about it, using an LLM the user picks: one running on the user's own computer, or Claude through the user's own Claude Code."
 - **Permission justifications** (one per permission in `public/manifest.json`):
 
   | Permission | Justification |
   |---|---|
   | `storage` | Saves the user's settings (LLM address, model, answer length) in `chrome.storage.sync`, the on/off state in `chrome.storage.local`, and recent explanations in `chrome.storage.session` so clicking the same code again is instant. |
   | Host `https://github.com/*` | The content script shows the popup and chat on pull request pages. It is matched on all of github.com because GitHub moves into a PR without a page load, and it reads the PR's title, description, and the file at the PR's head commit from github.com using the user's own session. |
-  | Hosts `http(s)://localhost/*`, `127.0.0.1`, `[::1]` | The service worker sends the code to the local LLM server (Ollama, `http://localhost:11434` by default). Any port is allowed because the user can change the port on the settings page. Nothing is sent to any other computer. |
+  | Hosts `http(s)://localhost/*`, `127.0.0.1`, `[::1]` | The service worker sends the code to the local LLM server (Ollama, `http://localhost:11434` by default). Any port is allowed because the user can change the port on the settings page. The extension itself sends nothing to any other computer. |
+  | `nativeMessaging` | Only when the user picks Claude: talks to the helper program the user installed (`npm run helper:install`), which runs the user's own Claude Code. Claude Code sends the prompt to Anthropic; the extension never sees the user's Claude sign-in. |
 
 - **Remote code:** "No, I am not using remote code." All JavaScript is bundled in the zip. (Model output is shown as text, never run; see `src/popup/renderMarkdown.ts`.)
-- **Data usage:** the extension reads **website content** (the PR's code, title, and description) and sends it only to a server on the user's own computer. It sends nothing to the developer or any third party, has no analytics, and stores no personal data. Tick **Website content**, then certify that data is not sold, not used for unrelated purposes, and not used for credit decisions. Ticking it is the safer choice even though the data never leaves the machine; a reviewer who sees the code reading page content and finds the box unticked can reject the item.
-- **Privacy policy URL:** required once any data box is ticked. Host the `PRIVACY.md` from roadmap PR 7.4 at a stable public URL (a GitHub Pages page, or the file's URL on `main`). It must name every network destination: github.com, `raw.githubusercontent.com` (used for the file context of public repos, `src/fileContext.ts`), and the local LLM address. It should also say that settings sync with the user's Google account through Chrome Sync, and that explanations are kept only until the browser closes.
+- **Data usage:** the extension reads **website content** (the PR's code, title, and description). With Ollama or Chrome's built-in model it sends it only to a server on the user's own computer, or to Chrome. With Claude picked, the code the user clicks, the PR's title and description, and chat questions are sent to **Anthropic, a third party**, through the user's own Claude Code and under the user's Claude account's terms; only after the user accepts a notice saying so. It sends nothing to the developer, has no analytics, and stores no personal data. Tick **Website content**, say in the disclosure that it goes to Anthropic when the user picks Claude, then certify that data is not sold, not used for unrelated purposes, and not used for credit decisions.
+- **Privacy policy URL:** required once any data box is ticked. Host the `PRIVACY.md` from roadmap PR 7.4 at a stable public URL (a GitHub Pages page, or the file's URL on `main`). It must name every network destination: github.com, `raw.githubusercontent.com` (used for the file context of public repos, `src/fileContext.ts`), the local LLM address, and Anthropic when the user picks Claude (`PRIVACY.md`'s **When you pick Claude** section). It should also say that settings sync with the user's Google account through Chrome Sync, and how long saved explanations are kept on this computer (**Keep answers for**, 7 days by default).
 
 **Distribution**
 
@@ -117,9 +120,9 @@ Common reasons for rejection, and how this project avoids them:
 
 | Reason | Status here |
 |---|---|
-| Permission not needed or not explained | Only `storage` plus the hosts above; each is justified. Narrowing the localhost hosts (gap G3) makes this stronger. |
+| Permission not needed or not explained | Each permission in `public/manifest.json` needs its line above (this table predates `contextMenus`, `sidePanel`, `offscreen` and `nativeMessaging`; `PRIVACY.md` says what each is for). `nativeMessaging` is used only with Claude. Narrowing the localhost hosts (gap G3) makes this stronger. |
 | Missing or vague privacy policy | Needs the hosted `PRIVACY.md` (gap G5). |
-| Description does not say what is needed to use it | The listing must say Ollama is required, or reviewers (and users) find it "does nothing". |
+| Description does not say what is needed to use it | The listing must say a model is required (Ollama, Chrome's built-in model, or Claude through the user's own Claude Code), or reviewers (and users) find it "does nothing". |
 | Code that is hard to review | Production build is minified but not obfuscated, which is allowed. Keep it that way. |
 
 ### Shipping updates

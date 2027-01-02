@@ -1,3 +1,4 @@
+import type { AnsweredBy } from '../src/popup/answeredBy';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
@@ -84,6 +85,10 @@ function fakePopup(anchor: PopupAnchor, hooks: PopupHooks) {
       traces.push(trace);
       if (trace.timings) calls.push(`timings:${trace.timings.totalMs}`);
     },
+    showAnsweredBy: (by) => {
+      if (state !== 'loading' && state !== 'streaming') return;
+      calls.push(`answeredBy:${by.model}${by.sentTo ? ` (sent to ${by.sentTo})` : ''}`);
+    },
     showPartial: (markdown) => {
       if (state !== 'loading' && state !== 'streaming') return;
       state = 'streaming';
@@ -122,7 +127,10 @@ function fakePopup(anchor: PopupAnchor, hooks: PopupHooks) {
 }
 
 /** What a test's `explain` gets: the chunk callback, to stream text into the popup. */
-type Answer = (onChunk: (text: string) => void, fresh: boolean) => Promise<ExplainResult>;
+type Answer = (
+  onChunk: (text: string, answeredBy?: AnsweredBy) => void,
+  fresh: boolean,
+) => Promise<ExplainResult>;
 
 /** A GitHub round trip a click waited on (PR 9.3). */
 const GITHUB_TRIP = {
@@ -917,10 +925,61 @@ describe.each(layouts)('click handler on the $name layout', ({ file, code, heade
         fresh: false,
         code: expect.objectContaining({ startLine: 44 }),
         trace: expect.anything(),
+        // The service worker holds a press with Claude (review on #89).
+        press: true,
       });
       expect(env.popups[0]!.calls).toEqual([
         `done:${DONE.model}:${DONE.explanation.what} (cached 3)`,
       ]);
+    });
+
+    describe('with Claude, where the service worker holds the press (review on #89)', () => {
+      const HELD: ExplainResult = {
+        status: 'failed',
+        message: 'With Claude, nothing is sent until the click.',
+        fix: 'Click the line to explain it.',
+        held: 'press',
+      };
+      const CLAUDE: ExplainResult = { ...DONE, model: 'claude-haiku-5-5', sentTo: 'anthropic' };
+
+      it('asks again on the click, as a click, and shows that answer', async () => {
+        const answers = [HELD, CLAUDE];
+        env = setup(() => Promise.resolve(answers.shift()!));
+        pressAndClick(code('R44'));
+        await flush();
+        expect(env.deps.explain).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(env.deps.explain).mock.calls[0]![2]).toMatchObject({ press: true });
+        expect(vi.mocked(env.deps.explain).mock.calls[1]![2]).not.toHaveProperty('press');
+        expect(env.popups[0]!.calls.at(-1)).toBe(
+          `done:claude-haiku-5-5:${DONE.explanation.what} (sent to anthropic)`,
+        );
+        // The held press's message is never shown.
+        expect(env.popups[0]!.calls.some((call) => call.startsWith('failed:'))).toBe(false);
+      });
+
+      it('asks nothing more for a dragged press', async () => {
+        env = setup(() => Promise.resolve(HELD));
+        const line = code('R44');
+        pointer('pointerdown', line);
+        pointer('pointermove', line, { clientX: 100, clientY: 205 });
+        pointer('pointerup', line, { clientX: 100, clientY: 205 });
+        await flush();
+        expect(env.deps.explain).toHaveBeenCalledOnce();
+        expect(env.popups).toHaveLength(0);
+      });
+
+      it('names the model with the first text, and keeps it when stopped', async () => {
+        env = setup((onChunk) => {
+          onChunk('Marks', { model: 'haiku', sentTo: 'anthropic' });
+          return new Promise(() => {});
+        });
+        pressAndClick(code('R44'));
+        await flush();
+        const { calls } = env.popups[0]!;
+        expect(calls.indexOf('answeredBy:haiku (sent to anthropic)')).toBeLessThan(
+          calls.indexOf('partial:Marks'),
+        );
+      });
     });
 
     it('cancels the request on a drag past 4 pixels, but not on a small wobble', () => {

@@ -53,8 +53,8 @@ export const CHAT_PANEL_STYLE = `
   }
   .subject .file { overflow: hidden; text-overflow: ellipsis; }
   .subject .lines { flex: none; }
-  /* The model of the newest answer (PR 12.4), under the header. */
-  .answered-by {
+  /* While any answer went to Anthropic (PR 12.4), under the header. */
+  .sent-to {
     flex: none;
     padding: 2px 12px;
     background: var(--pe-subtle-bg);
@@ -65,7 +65,9 @@ export const CHAT_PANEL_STYLE = `
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .answered-by[hidden] { display: none; }
+  .sent-to[hidden] { display: none; }
+  /* The model that wrote an answer (PR 12.4), above it. */
+  .answered-by { margin: 0 0 -4px; color: var(--pe-muted); font-size: 12px; }
   /* The clicked code (PR 11.14): line numbers in a gutter, long lines scroll. */
   .subject-code {
     flex: none;

@@ -29,6 +29,8 @@ export type SidePanelEntry =
       text: string;
       /** How an answer ended, when it failed or was stopped. */
       status?: 'failed' | 'stopped';
+      /** The model that wrote an answer, and where it was sent (PR 12.4). */
+      answeredBy?: AnsweredBy;
       error?: { message: string; fix: string };
     };
 
@@ -42,22 +44,20 @@ export interface SidePanelChat {
   busy: boolean;
   streamAnswers: boolean;
   theme: Theme;
-  /** The model of the newest answer, and where it was sent (PR 12.4). */
-  answeredBy?: AnsweredBy;
 }
 
 /** From the page to the side panel. */
 export type SidePanelUpdate =
   | SidePanelChat
   | { type: 'empty'; theme: Theme; onPr: boolean }
-  | { type: 'add'; id: number; role: ChatRole; text: string }
+  | { type: 'add'; id: number; role: ChatRole; text: string; answeredBy?: AnsweredBy }
   | { type: 'update'; id: number; text: string }
   | { type: 'error'; id: number; message: string; fix: string }
   | { type: 'stopped'; id: number }
   | { type: 'note'; text: string }
   | { type: 'clear' }
   | { type: 'subject'; subject: ChatSubject }
-  | { type: 'answeredBy'; answeredBy?: AnsweredBy }
+  | { type: 'answeredBy'; id: number; answeredBy: AnsweredBy }
   | { type: 'busy'; busy: boolean }
   | { type: 'theme'; theme: Theme }
   | { type: 'focus' };

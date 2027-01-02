@@ -64,7 +64,7 @@ export interface CachedExplanation {
   kind?: CachedKind;
   /**
    * Set when the code was sent to Anthropic to write it (PR 12.4), so the
-   * popup says so even after Model server is back on Ollama.
+   * popup says so wherever it is shown.
    */
   sentTo?: SentTo;
 }

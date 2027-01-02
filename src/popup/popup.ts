@@ -99,7 +99,13 @@ import type { PromptReport } from '../explain/fitPrompt';
 import { sectionProgress } from './sectionProgress';
 import type { Explanation, SectionKey } from '../explain/parseExplanation';
 import type { LlmTimings } from '../llm/types';
-import { answeredByLabel, answeredByTitle, EXPLAIN_SENT_TITLE, type SentTo } from './answeredBy';
+import {
+  answeredByLabel,
+  answeredByTitle,
+  EXPLAIN_SENT_TITLE,
+  type AnsweredBy,
+  type SentTo,
+} from './answeredBy';
 import type { RoundTrip, TraceTask } from '../trace/types';
 import { buildWaterfall, formatDuration, rowDescription, rowValue } from './latencyBreakdown';
 import { roundTripFacts, roundTripLine, roundTripSummary } from './roundTrips';
@@ -278,6 +284,12 @@ export interface Popup {
    * whole (PR 9.13), and the rest is kept, shown only if Stop is pressed.
    */
   showPartial(markdown: string): void;
+  /**
+   * Names the model the request went to, with "· sent to Anthropic" for
+   * Claude, as its first text arrives (review on #89), so text written so
+   * far, or kept by Stop, is never shown without it.
+   */
+  showAnsweredBy(answeredBy: AnsweredBy): void;
   /**
    * `cached` is set when the answer came from the cache; `prefetched` when
    * background work wrote it (PR 10.7). `sentTo` is set when the code was
@@ -1021,8 +1033,14 @@ export function openPopup(
       }
       setBody('done', ...keys.map((key) => sectionNode(doc, key, explanation[key])), ...notes);
     },
+    showAnsweredBy(answeredBy) {
+      if (state !== 'loading' && state !== 'streaming') return;
+      setModel(answeredBy.model, answeredBy.sentTo);
+    },
     showError(message, fix, action) {
       if (state === 'closed' || state === 'stopped') return;
+      // The error replaces any text the model wrote, so nothing shown is its.
+      setModel(modelName);
       stopTicking('Failed after ');
       const error = doc.createElement('div');
       error.className = 'error';

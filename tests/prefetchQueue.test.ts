@@ -1,3 +1,4 @@
+import type { Provenance } from '../src/llm/sentTo';
 import {
   createPrefetchQueue,
   explainJob,
@@ -22,7 +23,7 @@ function fakeModel() {
     payload: string;
     signal: AbortSignal;
     ended: boolean;
-    chunk(text: string): void;
+    chunk(text: string, provenance?: Provenance): void;
     finish(result?: Partial<Result>): void;
     throw(error: Error): void;
   }[] = [];
@@ -386,6 +387,22 @@ describe('a click', () => {
     env.runs[0]!.finish();
     const [one, two] = await Promise.all([background, click]);
     expect(one).toBe(two);
+  });
+
+  it('passes on where the request went with its first piece, also to a click that joins later (review on #89)', () => {
+    const env = setup();
+    const first: unknown[][] = [];
+    void env.queue.add(env.job('a', 'click'), { onChunk: (...args) => first.push(args) });
+    const sent = { model: 'haiku', sentTo: 'anthropic' as const };
+    env.runs[0]!.chunk('Ad', sent);
+    env.runs[0]!.chunk('ds');
+    expect(first).toEqual([
+      ['Ad', sent],
+      ['ds', undefined],
+    ]);
+    const joined: unknown[][] = [];
+    void env.queue.add(env.job('a', 'click'), { onChunk: (...args) => joined.push(args) });
+    expect(joined).toEqual([['Adds', sent]]);
   });
 
   it('starts a waiting job for the same line at once', () => {

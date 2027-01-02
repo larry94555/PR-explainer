@@ -52,6 +52,7 @@
 // handler in src/background.ts), so the tests drive it with a fake.
 
 import type { ExplainPayload } from './explainHandler';
+import type { Provenance } from '../llm/sentTo';
 
 /** Highest first. Only clicks start straight away. */
 export const PRIORITIES = ['click', 'hovered', 'on-screen', 'near-screen', 'rest'] as const;
@@ -116,7 +117,11 @@ export interface QueueDeps<P, R> {
   /** `priority` is the job's as it starts: a background job a click joined is a click. */
   run(
     payload: P,
-    options: { signal: AbortSignal; onChunk(text: string): void; priority: JobPriority },
+    options: {
+      signal: AbortSignal;
+      onChunk(text: string, provenance?: Provenance): void;
+      priority: JobPriority;
+    },
   ): Promise<R>;
   /** True when a result is a failure (a background job is then tried once more). */
   failed?(result: R): boolean;
@@ -140,8 +145,11 @@ export interface QueueDeps<P, R> {
 }
 
 export interface AddOptions {
-  /** Pieces of the answer as they are written. Only clicks get them. */
-  onChunk?(text: string): void;
+  /**
+   * Pieces of the answer as they are written, the first with where it went
+   * (review on #89). Only clicks get them.
+   */
+  onChunk?(text: string, provenance?: Provenance): void;
   /** Aborting it means this caller has gone. */
   signal?: AbortSignal;
 }
@@ -218,7 +226,7 @@ interface Caller<R> {
   held?: true;
   /** The tab that asked, so closing it lets go of only its own callers. */
   tab?: number;
-  onChunk?(text: string): void;
+  onChunk?(text: string, provenance?: Provenance): void;
   resolve(result: R): void;
   reject(error: unknown): void;
 }
@@ -230,7 +238,13 @@ interface Job<P, R> {
   front: number;
   attempts: number;
   callers: Set<Caller<R>>;
-  run?: { controller: AbortController; chunks: string[]; startedAt: number };
+  run?: {
+    controller: AbortController;
+    chunks: string[];
+    startedAt: number;
+    /** Where the request went, from its first piece (review on #89). */
+    provenance?: Provenance;
+  };
 }
 
 function abortError(): Error {
@@ -298,7 +312,7 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
 
   const start = (job: Job<P, R>) => {
     const controller = new AbortController();
-    const run = { controller, chunks: [] as string[], startedAt: now() };
+    const run: NonNullable<Job<P, R>['run']> = { controller, chunks: [], startedAt: now() };
     job.run = run;
     job.attempts += 1;
     emit('started', job);
@@ -331,10 +345,11 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
       reply = deps.run(job.spec.payload, {
         signal: controller.signal,
         priority: job.spec.priority,
-        onChunk: (text) => {
+        onChunk: (text, provenance) => {
           if (job.run !== run) return;
           run.chunks.push(text);
-          for (const caller of job.callers) if (caller.click) caller.onChunk?.(text);
+          if (provenance) run.provenance = provenance;
+          for (const caller of job.callers) if (caller.click) caller.onChunk?.(text, provenance);
         },
       });
     } catch (error) {
@@ -472,7 +487,7 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
         emit('joined', job);
         // What the model has written so far, then the rest as it comes.
         const soFar = job.run?.chunks.join('');
-        if (click && soFar) options.onChunk?.(soFar);
+        if (click && soFar) options.onChunk?.(soFar, job.run?.provenance);
         // A click joining a running job keeps it going and stops the other
         // background jobs, as a new click would.
         if (click && job.run) startClick(job);

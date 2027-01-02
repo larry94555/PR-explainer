@@ -1,3 +1,4 @@
+import type { AnsweredBy } from '../src/popup/answeredBy';
 // The chat in Chrome's side panel (PR 11.8): opening it from Ask a question,
 // the fallback when Chrome refuses, the toolbar menu's Open chat, and the
 // side panel page drawing the conversation the GitHub page keeps, following
@@ -392,7 +393,7 @@ function sidePanelDocument(): Document {
 
 interface Asked {
   messages: ChatMessage[];
-  chunk(text: string): void;
+  chunk(text: string, answeredBy?: AnsweredBy): void;
   resolve(result: ChatResult): void;
   stop: ReturnType<typeof vi.fn>;
 }
@@ -508,7 +509,9 @@ describe('side panel chat', () => {
       ['user', 'Why a Set?'],
       ['assistant', 'Lookups are fast.'],
     ]);
-    expect(session.turns).toEqual([{ question: 'Why a Set?', answer: 'Lookups are fast.' }]);
+    expect(session.turns).toEqual([
+      { question: 'Why a Set?', answer: 'Lookups are fast.', answeredBy: { model: 'm' } },
+    ]);
   });
 
   it("names each answer's model, and says when it went to Anthropic (PR 12.4)", async () => {
@@ -523,16 +526,20 @@ describe('side panel chat', () => {
     const { asked } = chatIn(page, sessions);
     const doc = sidePanelDocument();
     await opened(createSidePanelPage(doc, browser.sideTabs));
-    const line = () => inSidePanel(doc).root()!.querySelector<HTMLElement>('.answered-by')!;
+    const root = () => inSidePanel(doc).root()!;
+    const labels = () =>
+      [...root().querySelectorAll<HTMLElement>('.answered-by')].map((el) => el.textContent);
     // From the snapshot sent when the side panel connects.
-    expect(line().textContent).toBe('Claude Haiku · sent to Anthropic');
+    expect(labels()).toEqual(['Claude Haiku · sent to Anthropic']);
+    expect(root().querySelector<HTMLElement>('.sent-to')!.hidden).toBe(false);
 
     inSidePanel(doc).ask('Why a Set?');
+    // With the first text, before the answer is done (review on #89).
+    asked[0]!.chunk('Fast', { model: 'qwen2.5-coder:7b' });
+    expect(labels()).toEqual(['Claude Haiku · sent to Anthropic', 'qwen2.5-coder:7b']);
     asked[0]!.resolve({ status: 'done', answer: 'Fast lookups.', model: 'qwen2.5-coder:7b' });
     await flush();
-    // From the update sent with the answer.
-    expect(line().textContent).toBe('qwen2.5-coder:7b');
-    expect(line().dataset.sentTo).toBeUndefined();
+    expect(labels()).toEqual(['Claude Haiku · sent to Anthropic', 'qwen2.5-coder:7b']);
   });
 
   it('passes Stop and New chat to the page, and closing the chat shows the empty text', async () => {

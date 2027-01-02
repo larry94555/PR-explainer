@@ -68,8 +68,10 @@ function answeredBy(): AnsweredBy {
 function open(subject: ChatSubject, messages: ChatPanelMessage[]): void {
   const chat = openChatPanel({
     subject,
-    messages,
-    answeredBy: answeredBy(),
+    // Each answer names its model (PR 12.4).
+    messages: messages.map((message) =>
+      message.role === 'assistant' ? { ...message, answeredBy: answeredBy() } : message,
+    ),
     streamAnswers: document.querySelector<HTMLInputElement>('#stream-answers')!.checked,
     onClose: () => (status.textContent = 'Last event: closed'),
     onSend: (question) => {
@@ -85,10 +87,11 @@ function open(subject: ChatSubject, messages: ChatPanelMessage[]): void {
         timer = setInterval(() => {
           if (!chat.isOpen) return clearInterval(timer);
           shown++;
+          // With the first word, as the service worker sends it.
+          if (shown === 1) answer.setAnsweredBy(answeredBy());
           answer.update(words.slice(0, shown).join(''));
           if (shown >= words.length) {
             clearInterval(timer);
-            chat.setAnsweredBy(answeredBy());
             chat.setBusy(false);
             status.textContent = 'Last event: answer finished';
           }
