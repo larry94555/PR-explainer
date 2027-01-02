@@ -248,6 +248,8 @@ const explainQueue = createPrefetchQueue<ExplainPayload, ExplainResult | HunkRes
   // With Claude, one explanation at a time, whatever Requests at once says,
   // so background work never uses the plan in parallel (review on #90).
   concurrency: () => claudeConcurrency(usingClaude, requestsAtOnce.current()),
+  // Clicks too: a click from a second tab waits for the one running.
+  oneClickAtATime: () => usingClaude,
   onChange: () => savedQueue.changed(),
   // Every answer and failure says whether Ollama is up (PR 11.6).
   // A click that failed while Ollama is down may offer the built-in model (PR 11.13).

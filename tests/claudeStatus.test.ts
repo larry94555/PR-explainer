@@ -97,8 +97,21 @@ describe('the Claude status (PR 12.5)', () => {
     }
     expect(claudeStateOfResult({ status: 'done' })).toBe('ok');
     expect(claudeStateOfResult({ status: 'done', cached: {} })).toBeUndefined();
-    expect(claudeStateOfResult({ status: 'hunk', lines: [{ status: 'done' }] })).toBe('ok');
-    expect(claudeStateOfResult({ status: 'hunk', lines: [{ status: 'cached' }] })).toBeUndefined();
+    // A hunk counts only when the model answered it (review on #90).
+    expect(claudeStateOfResult({ status: 'hunk', model: 'haiku' })).toBe('ok');
+    expect(claudeStateOfResult({ status: 'hunk' })).toBeUndefined();
+  });
+
+  it('keeps a problem when a hunk too big to send comes back with its lines missing (review on #90)', async () => {
+    const { status } = setup();
+    await status.ready;
+    status.report({ status: 'failed', kind: 'usage-limit', resetsAt: RESETS });
+    // As the hunk handler returns it: every line missing, no model, not sent.
+    status.report({ status: 'hunk' });
+    expect(status.current().state).toBe('usage-limit');
+    // A hunk Claude answered does clear it.
+    status.report({ status: 'hunk', model: 'haiku' });
+    expect(status.current().state).toBe('ok');
   });
 
   it('keeps a problem for every tab and clears it once a request succeeds', async () => {
@@ -172,13 +185,13 @@ describe('the Claude status (PR 12.5)', () => {
 
   it('tells Claude results from Ollama ones, so a slow answer from before a switch speaks for neither (review on #90)', () => {
     expect(isClaudeResult({ status: 'done', sentTo: 'anthropic' })).toBe(true);
-    expect(isClaudeResult({ status: 'hunk', sentTo: 'anthropic', lines: [] })).toBe(true);
+    expect(isClaudeResult({ status: 'hunk', sentTo: 'anthropic', model: 'haiku' })).toBe(true);
     for (const kind of ['usage-limit', 'helper-missing', 'claude-error'] as const) {
       expect(isClaudeResult({ status: 'failed', kind })).toBe(true);
     }
     // An Ollama answer, an Ollama failure, or a failure that names no server.
     expect(isClaudeResult({ status: 'done' })).toBe(false);
-    expect(isClaudeResult({ status: 'hunk', lines: [{ status: 'done' }] })).toBe(false);
+    expect(isClaudeResult({ status: 'hunk', model: 'qwen' })).toBe(false);
     expect(isClaudeResult({ status: 'failed', kind: 'connection' })).toBe(false);
     expect(isClaudeResult({ status: 'failed' })).toBe(false);
   });

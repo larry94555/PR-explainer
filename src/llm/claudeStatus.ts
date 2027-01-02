@@ -93,8 +93,8 @@ export interface ClaudeResultLike {
   resetsAt?: string;
   /** An explanation from the cache, which says nothing about Claude. */
   cached?: unknown;
-  /** A hunk's lines (PR 10.5): any not from the cache means the model answered. */
-  lines?: readonly { status: string }[];
+  /** The model that answered a hunk (PR 10.5): set only when it was asked. */
+  model?: string;
 }
 
 /** The kinds of error only a Claude request fails with. */
@@ -133,9 +133,9 @@ export function statusFor(
 /** What a request's result says about Claude: a problem, fine, or nothing. */
 export function claudeStateOfResult(result: ClaudeResultLike): ClaudeProblem | 'ok' | undefined {
   if (result.status === 'failed') return isProblem(result.kind) ? result.kind : undefined;
-  if (result.status === 'hunk') {
-    return result.lines?.some((line) => line.status !== 'cached') ? 'ok' : undefined;
-  }
+  // A hunk's model is set only when the model answered (review on #90): one
+  // answered from the cache, or too big to send, says nothing about Claude.
+  if (result.status === 'hunk') return result.model !== undefined ? 'ok' : undefined;
   if (result.status === 'done') return result.cached === undefined ? 'ok' : undefined;
   return undefined;
 }

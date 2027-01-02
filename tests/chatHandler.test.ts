@@ -1,4 +1,5 @@
-import { chatTokens, fitChatToBudget } from '../src/chat/chatBudget';
+import { chatTokens, codeOfQuestion, fitChatToBudget } from '../src/chat/chatBudget';
+import { ChatSession } from '../src/chat/chatSession';
 import { createChatHandler, isChatMessages } from '../src/chat/chatHandler';
 import { createLlmClient } from '../src/llm/createClient';
 import { createLoadedWindowMemory } from '../src/llm/loadedWindow';
@@ -409,5 +410,53 @@ describe('Claude chat within the prompt budget (PR 12.5, review on #90)', () => 
     await handler({ messages: chat(30) });
     expect(chatStream.mock.calls[0]![0]).toEqual(chat(30));
     expect(fitChatToBudget(chat(1), 1_000_000)?.dropped).toBe(0);
+  });
+});
+
+describe('the code a trimmed Claude chat is about (review on #90)', () => {
+  const long = (words: number) => 'word '.repeat(words);
+  const explanation = { what: 'A.', why: 'B.', concerns: 'C.' };
+
+  it('moves the code moved on to onto the question when its first question is left out', () => {
+    const session = new ChatSession({ context: 'const a = 1; // code A', explanation });
+    session.addTurn(`About A. ${long(50)}`, `A answer. ${long(50)}`);
+    session.addCode({ context: 'const b = 2; // code B', about: '`b.ts` line 2' });
+    session.addTurn(`About B. ${long(800)}`, `B answer. ${long(800)}`);
+    for (let i = 0; i < 20; i++)
+      session.addTurn(`More ${i}. ${long(800)}`, `Reply ${i}. ${long(800)}`);
+    const messages = session.messagesFor('And now?');
+    // The first question about B carries its code; later ones do not.
+    expect(codeOfQuestion(messages.find((m) => m.content.includes('About B.'))!.content)).toContain(
+      'code B',
+    );
+    expect(codeOfQuestion(messages.at(-1)!.content)).toBe('');
+
+    const fitted = fitChatToBudget(messages, 20_000)!;
+    expect(fitted.dropped).toBeGreaterThan(1);
+    expect(fitted.messages.some((m) => m.content.includes('About B.'))).toBe(false);
+    // The question now starts with B's code, so the chat is not sent with only A's.
+    const asked = fitted.messages.at(-1)!.content;
+    expect(asked).toContain('code B');
+    expect(asked.endsWith('And now?')).toBe(true);
+    expect(chatTokens(fitted.messages)).toBeLessThanOrEqual(20_000);
+  });
+
+  it('leaves the code where it is while its question is kept, and does not add old code over newer', () => {
+    const session = new ChatSession({ context: 'code A', explanation });
+    session.addCode({ context: 'code B', about: 'B' });
+    session.addTurn(`About B. ${long(800)}`, `B answer. ${long(800)}`);
+    session.addCode({ context: 'code C', about: 'C' });
+    session.addTurn(`About C. ${long(50)}`, `C answer. ${long(50)}`);
+    const messages = session.messagesFor('Next?');
+    const fitted = fitChatToBudget(messages, 1_500)!;
+    // B's turn went, C's is kept with its code: the question gets nothing.
+    expect(fitted.messages.some((m) => m.content.includes('About B.'))).toBe(false);
+    expect(fitted.messages.some((m) => m.content.includes('code C'))).toBe(true);
+    expect(fitted.messages.at(-1)!.content).toBe('Next?');
+    // A question with code of its own keeps it, and nothing older is added.
+    session.addCode({ context: 'code D', about: 'D' });
+    const withD = fitChatToBudget(session.messagesFor('D?'), 1_500)!;
+    expect(withD.messages.at(-1)!.content).toContain('code D');
+    expect(withD.messages.at(-1)!.content).not.toContain('code C');
   });
 });

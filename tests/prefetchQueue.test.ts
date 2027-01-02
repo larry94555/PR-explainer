@@ -249,6 +249,35 @@ describe('paused for Claude (PR 12.5)', () => {
     expect(env.live()).toHaveLength(1);
   });
 
+  it('runs clicks from two tabs one at a time with Claude, the background still giving way (review on #90)', async () => {
+    const env = setup({
+      concurrency: () => claudeConcurrency(true, 4),
+      oneClickAtATime: () => true,
+    });
+    void env.queue.add(env.job('bg'));
+    expect(env.live().map((r) => r.payload)).toEqual(['bg']);
+    const one = env.queue.add(env.job('tab1-x', 'click', { tab: 1 }));
+    const two = env.queue.add(env.job('tab2-y', 'click', { tab: 2 }));
+    // The background stopped for the first click; the second waits for it.
+    expect(env.live().map((r) => r.payload)).toEqual(['tab1-x']);
+    env.live()[0]!.finish();
+    await expect(one).resolves.toMatchObject({ text: 'answer to tab1-x' });
+    await settle();
+    expect(env.live().map((r) => r.payload)).toEqual(['tab2-y']);
+    env.live()[0]!.finish();
+    await expect(two).resolves.toMatchObject({ text: 'answer to tab2-y' });
+    await settle();
+    // Then the background comes back.
+    expect(env.live().map((r) => r.payload)).toEqual(['bg']);
+  });
+
+  it('still runs two clicks at once with Ollama', () => {
+    const env = setup({ oneClickAtATime: () => false });
+    void env.queue.add(env.job('tab1-x', 'click', { tab: 1 }));
+    void env.queue.add(env.job('tab2-y', 'click', { tab: 2 }));
+    expect(env.live()).toHaveLength(2);
+  });
+
   it('holds background work while the Claude banner shows, and still runs a click', async () => {
     const env = setup();
     env.queue.setPaused(true, 'claude-status');

@@ -66,7 +66,7 @@ export type HunkResult =
       lines: { label: string; status: HunkLineStatus }[];
       /** The model that answered, when it was asked. */
       model?: string;
-      /** Set when the hunk went to Anthropic (review on #90). */
+      /** Set when the hunk went to Anthropic (review on #90), only once the model was asked. */
       sentTo?: SentTo;
       timings?: LlmTimings;
       trace?: WorkerTrace;
@@ -118,6 +118,9 @@ export function linePayload(payload: ExplainPayload, line: HunkLinePayload): Exp
     ...(payload.debugId !== undefined && { debugId: payload.debugId }),
     job: {
       label: line.label,
+      // The hunk's place, so a follow-up keeps it (review on #90): a Whole PR
+      // line off screen stays off screen, which Claude's Lines on screen refuses.
+      ...(payload.job?.priority !== undefined && { priority: payload.job.priority }),
       ...(payload.job?.order !== undefined && { order: payload.job.order }),
     },
   };
@@ -214,8 +217,6 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
     const result = (extra: Partial<Extract<HunkResult, { status: 'hunk' }>> = {}): HunkResult => ({
       status: 'hunk',
       lines: hunk.lines.map((line, i) => ({ label: line.label, status: statuses[i]! })),
-      // Where it went (review on #90), so the worker tells the right status.
-      ...sentToOf(settings),
       ...extra,
       trace: trace(),
     });
@@ -295,7 +296,9 @@ export function createHunkExplainHandler(deps: ExplainDeps) {
           }),
         ),
       );
-      return result({ model, ...(timings && { timings }) });
+      // Where it went (review on #90), so the worker tells the right status;
+      // only when the model was asked, so a hunk never sent says nothing.
+      return result({ model, ...sentToOf(settings), ...(timings && { timings }) });
     } catch (error) {
       tasks.add('model', 'Wait for the model', startedAt, { status: 'failed' });
       windowTicket?.failed();
