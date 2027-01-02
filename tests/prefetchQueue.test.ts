@@ -1,9 +1,11 @@
+import type { Provenance } from '../src/llm/sentTo';
 import {
   createPrefetchQueue,
   explainJob,
   MAX_ATTEMPTS,
   priorityFor,
   type JobPriority,
+  type RunPriority,
   type JobSpec,
   type QueueDeps,
   type QueueEvent,
@@ -22,7 +24,7 @@ function fakeModel() {
     payload: string;
     signal: AbortSignal;
     ended: boolean;
-    chunk(text: string): void;
+    chunk(text: string, provenance?: Provenance): void;
     finish(result?: Partial<Result>): void;
     throw(error: Error): void;
   }[] = [];
@@ -288,7 +290,7 @@ describe('paused on battery (PR 11.3)', () => {
   });
 
   it('tells each run its priority, so a background job a click joined runs as a click (review on #88)', () => {
-    const priorities: JobPriority[] = [];
+    const priorities: RunPriority[] = [];
     const env = setup({
       run: (_payload, options) => {
         priorities.push(options.priority);
@@ -302,6 +304,33 @@ describe('paused on battery (PR 11.3)', () => {
     expect(priorities).toEqual([]);
     void env.queue.add(env.job('hovered line', 'click'));
     expect(priorities).toEqual(['click']);
+  });
+
+  it('runs a press that joins a waiting background job as a press, not a click (review on #89)', async () => {
+    const priorities: RunPriority[] = [];
+    const held: Array<(result: Result) => void> = [];
+    const env = setup({
+      run: (_payload, options) => {
+        priorities.push(options.priority);
+        return new Promise((resolve) => held.push(resolve));
+      },
+    });
+    env.queue.setPaused(true, 'claude');
+    void env.queue.add(env.job('line', 'hovered'));
+    expect(priorities).toEqual([]);
+    // The mouse goes down on the same line: the job moves up, but as a press.
+    const press = new AbortController();
+    void env.queue.add(env.job('line', 'click'), { press: true, signal: press.signal });
+    expect(priorities).toEqual(['press']);
+    // The press is dragged away with no click: nothing runs as a click, and
+    // the worker holds the press run (as explainHandler does for Claude).
+    press.abort();
+    held[0]!({ status: 'failed', text: 'held' });
+    await settle();
+    expect(priorities).toEqual(['press']);
+    // A real click on the line runs as a click.
+    void env.queue.add(env.job('line', 'click'));
+    expect(priorities).toEqual(['press', 'click']);
   });
 
   it('keeps the Claude pause apart from the battery and Ollama pauses (review on #88)', () => {
@@ -386,6 +415,22 @@ describe('a click', () => {
     env.runs[0]!.finish();
     const [one, two] = await Promise.all([background, click]);
     expect(one).toBe(two);
+  });
+
+  it('passes on where the request went with its first piece, also to a click that joins later (review on #89)', () => {
+    const env = setup();
+    const first: unknown[][] = [];
+    void env.queue.add(env.job('a', 'click'), { onChunk: (...args) => first.push(args) });
+    const sent = { model: 'haiku', sentTo: 'anthropic' as const };
+    env.runs[0]!.chunk('Ad', sent);
+    env.runs[0]!.chunk('ds');
+    expect(first).toEqual([
+      ['Ad', sent],
+      ['ds', undefined],
+    ]);
+    const joined: unknown[][] = [];
+    void env.queue.add(env.job('a', 'click'), { onChunk: (...args) => joined.push(args) });
+    expect(joined).toEqual([['Adds', sent]]);
   });
 
   it('starts a waiting job for the same line at once', () => {

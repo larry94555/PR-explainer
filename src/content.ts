@@ -401,6 +401,7 @@ const askWorker: ClickHandlerDeps['explain'] = (context, onChunk, options) => {
         cause,
         ...(debugId && { debugId }),
         ...(job && { job }),
+        ...(options.press && { press: true }),
       },
       onChunk,
     );

@@ -137,6 +137,14 @@ describe('explain cache', () => {
     expect(await cache.get('k2')).toBeNull();
   });
 
+  it('keeps that an answer was sent to Anthropic (PR 12.4), and drops a place it does not know', async () => {
+    const cache = createExplainCache(fakeSession());
+    await cache.set('k', { ...entry('x'), sentTo: 'anthropic' });
+    await cache.set('j', { ...entry('y'), sentTo: 'elsewhere' } as unknown as CachedExplanation);
+    expect(await cache.get('k')).toEqual({ ...entry('x'), sentTo: 'anthropic' });
+    expect(await cache.get('j')).toEqual(entry('y'));
+  });
+
   it('stores each answer under its own key, and a save writes only that answer and the index', async () => {
     const storage = fakeSession();
     const cache = createExplainCache(storage);

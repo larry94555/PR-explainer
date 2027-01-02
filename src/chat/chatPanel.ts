@@ -5,8 +5,13 @@
 //
 // The header names the file and lines being discussed (setSubject changes
 // them when the user moves on to other code, PR 5.4), and a note in the list
-// (addNote) marks where that happened. A New chat button (onNewChat) lets the
-// caller start the conversation over. Questions are shown as
+// (addNote) marks where that happened. Each answer names the model that
+// wrote it above its text, with "· sent to Anthropic" for Claude (PR 12.4,
+// setAnsweredBy, set with the answer's first text and kept by Stop), and
+// while any answer in the list went to Anthropic a line under the header
+// says "This chat was sent to Anthropic", with what was sent in its tooltip
+// (review on #89). A New chat button (onNewChat) lets the caller start the
+// conversation over. Questions are shown as
 // plain text; answers are untrusted model output and are rendered with
 // renderMarkdown, which never parses HTML. Enter sends, Shift+Enter starts a
 // new line, and Send is disabled while the text box is empty or an answer is
@@ -48,6 +53,13 @@ import { formatElapsed, TICK_MS } from '../popup/popup';
 import { CHAT_PANEL_STYLE } from './chatPanelStyle';
 import { restoreFocus } from '../a11y';
 import { followTheme, type Theme } from '../theme';
+import {
+  answeredByLabel,
+  answeredByTitle,
+  CHAT_SENT_LINE,
+  CHAT_SENT_TITLE,
+  type AnsweredBy,
+} from '../popup/answeredBy';
 
 export const CHAT_PANEL_ID = 'pr-explainer-chat';
 
@@ -88,6 +100,8 @@ export type ChatRole = 'user' | 'assistant';
 export interface ChatPanelMessage {
   role: ChatRole | 'note';
   text: string;
+  /** For an answer: the model that wrote it, and where it was sent (PR 12.4). */
+  answeredBy?: AnsweredBy;
 }
 
 /** One message in the list. An answer is filled in with update as it streams. */
@@ -100,6 +114,11 @@ export interface ChatMessageView {
   showError(message: string, fix: string): void;
   /** Marks the answer as stopped, keeping any text it has. */
   showStopped(): void;
+  /**
+   * Names the model that wrote the answer above it, with "· sent to
+   * Anthropic" for Claude (PR 12.4, review on #89).
+   */
+  setAnsweredBy(answeredBy: AnsweredBy): void;
 }
 
 /** Shown in a stopped answer, after any text the model wrote. */
@@ -149,8 +168,8 @@ export interface ChatPanel {
   readonly isBusy: boolean;
   /** The messages in the list, oldest first. */
   readonly messages: readonly ChatMessageView[];
-  /** Adds a message at the bottom of the list. */
-  addMessage(role: ChatRole, text: string): ChatMessageView;
+  /** Adds a message at the bottom of the list; an answer may name its model (PR 12.4). */
+  addMessage(role: ChatRole, text: string, answeredBy?: AnsweredBy): ChatMessageView;
   /** Adds a note between messages, such as "Now looking at `file.ts` line 42". */
   addNote(text: string): void;
   /** Removes every message and note. */
@@ -236,6 +255,13 @@ export function openChatPanel(options: ChatPanelOptions, doc: Document = documen
     );
   };
   setSubject(options.subject);
+  // While any answer in the list went to Anthropic (PR 12.4, review on #89),
+  // a line under the header's row, which has no room left, says so.
+  const sentLine = doc.createElement('div');
+  sentLine.className = 'sent-to';
+  sentLine.textContent = CHAT_SENT_LINE;
+  sentLine.title = CHAT_SENT_TITLE;
+  sentLine.hidden = true;
   const newChatButton = doc.createElement('button');
   newChatButton.className = 'new-chat';
   newChatButton.type = 'button';
@@ -277,7 +303,7 @@ export function openChatPanel(options: ChatPanelOptions, doc: Document = documen
   hint.textContent = 'Enter to send · Shift+Enter for a new line';
   form.append(input, sendButton, stopButton, hint);
 
-  panel.append(header, codeBox, list, form);
+  panel.append(header, sentLine, codeBox, list, form);
   shadow.append(style, panel);
   doc.body.append(host);
   let stopFollowingTheme = () => {};
@@ -358,12 +384,46 @@ export function openChatPanel(options: ChatPanelOptions, doc: Document = documen
     render('assistant', element, text);
   };
 
-  const addMessage = (role: ChatRole, text: string, follow = nearBottom()): ChatMessageView => {
+  // Answers that went to Anthropic, for the line under the header.
+  const sentAnswers = new Set<HTMLElement>();
+  const syncSent = () => {
+    sentLine.hidden = sentAnswers.size === 0;
+  };
+
+  const addMessage = (
+    role: ChatRole,
+    text: string,
+    follow = nearBottom(),
+    answeredBy?: AnsweredBy,
+  ): ChatMessageView => {
     const element = doc.createElement('div');
     element.className = `message ${role}`;
     element.dataset.role = role;
     render(role, element, text);
     list.append(element);
+    // Above the answer, so it shows before the first word (review on #89).
+    let byLabel: HTMLElement | undefined;
+    const setBy = (by: AnsweredBy) => {
+      if (role !== 'assistant') return;
+      if (!byLabel) {
+        byLabel = doc.createElement('p');
+        byLabel.className = 'answered-by';
+        element.before(byLabel);
+      }
+      byLabel.textContent = answeredByLabel(by);
+      byLabel.title = answeredByTitle(by, CHAT_SENT_TITLE);
+      if (by.sentTo === 'anthropic') {
+        byLabel.dataset.sentTo = 'anthropic';
+        element.dataset.sentTo = 'anthropic';
+        sentAnswers.add(element);
+      } else {
+        delete byLabel.dataset.sentTo;
+        delete element.dataset.sentTo;
+        sentAnswers.delete(element);
+      }
+      syncSent();
+    };
+    if (answeredBy) setBy(answeredBy);
     const change = (fill: () => void) => {
       if (!open) return;
       const keep = nearBottom();
@@ -407,6 +467,9 @@ export function openChatPanel(options: ChatPanelOptions, doc: Document = documen
           note.textContent = element.textContent?.trim() ? STOPPED_NOTE : STOPPED_EMPTY;
           element.append(note);
         });
+      },
+      setAnsweredBy(by) {
+        if (open) change(() => setBy(by));
       },
     };
     views.push(view);
@@ -464,7 +527,7 @@ export function openChatPanel(options: ChatPanelOptions, doc: Document = documen
 
   for (const message of options.messages ?? []) {
     if (message.role === 'note') addNote(message.text, true);
-    else addMessage(message.role, message.text, true);
+    else addMessage(message.role, message.text, true, message.answeredBy);
   }
   syncSend();
 
@@ -479,8 +542,8 @@ export function openChatPanel(options: ChatPanelOptions, doc: Document = documen
     get messages() {
       return [...views];
     },
-    addMessage(role, text) {
-      return addMessage(role, text);
+    addMessage(role, text, answeredBy) {
+      return addMessage(role, text, undefined, answeredBy);
     },
     addNote(text) {
       addNote(text);
@@ -488,6 +551,8 @@ export function openChatPanel(options: ChatPanelOptions, doc: Document = documen
     clear() {
       if (!open) return;
       views.length = 0;
+      sentAnswers.clear();
+      syncSent();
       stopTicking();
       list.replaceChildren();
     },

@@ -26,6 +26,7 @@ import type {
 } from '../chat/sidePanelProtocol';
 import type { PortLike } from '../messaging/protocol';
 import type { Theme } from '../theme';
+import { readAnsweredBy } from '../popup/answeredBy';
 
 const PORT_NAME: SidePanelPortName = 'pr-explainer:sidepanel';
 
@@ -137,7 +138,11 @@ export function createSidePanelPage(
         messages: update.entries.map((entry) =>
           entry.kind === 'note'
             ? { role: 'note' as const, text: entry.text }
-            : { role: entry.role, text: entry === holding ? '' : entry.text },
+            : {
+                role: entry.role,
+                text: entry === holding ? '' : entry.text,
+                ...readAnsweredBy(entry.answeredBy),
+              },
         ),
         onSend: (question) => send({ type: 'send', question }),
         onStop: () => send({ type: 'stop' }),
@@ -180,7 +185,10 @@ export function createSidePanelPage(
     if (!panel) return;
     switch (update.type) {
       case 'add':
-        views.set(update.id, panel.addMessage(update.role, update.text));
+        views.set(
+          update.id,
+          panel.addMessage(update.role, update.text, readAnsweredBy(update.answeredBy).answeredBy),
+        );
         return;
       case 'update':
         views.get(update.id)?.update(update.text);
@@ -201,6 +209,11 @@ export function createSidePanelPage(
       case 'subject':
         panel.setSubject(update.subject);
         return;
+      case 'answeredBy': {
+        const { answeredBy } = readAnsweredBy(update.answeredBy);
+        if (answeredBy) views.get(update.id)?.setAnsweredBy(answeredBy);
+        return;
+      }
       case 'busy':
         panel.setBusy(update.busy);
         return;

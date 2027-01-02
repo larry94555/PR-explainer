@@ -18,7 +18,7 @@
 
 PR Explainer is a Chrome extension for code review. Open a pull request on github.com, go to **Files changed**, and click a line of code. A popup next to the line tells you **what the code does**, **why the change is needed**, and **any concerns** (bugs, edge cases, security or performance). From there you can open a chat and ask follow-up questions about the same code.
 
-Everything runs on your machine. The extension talks to [Ollama](https://ollama.com) on `localhost`, so your code is never sent to a cloud service, there are no API keys, and there is no telemetry. See [PRIVACY.md](PRIVACY.md) for how that is enforced.
+By default everything runs on your machine. The extension talks to [Ollama](https://ollama.com) on `localhost` (or Chrome's built-in model), so your code is not sent to a cloud service, there are no API keys, and there is no telemetry. If you would rather use Claude, set **Model server** to **Claude (your subscription)**: explanations and the chat then come from Claude Opus, Sonnet or Haiku through your own Claude Code and your Pro or Max plan, and **the code you click is sent to Anthropic**. Every such answer says **sent to Anthropic** in its header. See [PRIVACY.md](PRIVACY.md) for what is sent, when, and how the rest is enforced.
 
 ## Contents
 
@@ -36,7 +36,7 @@ Everything runs on your machine. The extension talks to [Ollama](https://ollama.
 
 1. **You click a line** (or drag across several lines) in a PR's diff. The extension works out which file, which line, and which side of the diff you clicked, in both unified and split view.
 2. **It gathers context** from the page: the diff around the line, the enclosing function from the full file at the PR's head commit, and the PR's title and description. The prompt is trimmed to fit the model's context window, and the code you clicked is never cut.
-3. **The local model answers.** The extension's service worker sends the prompt to Ollama on `localhost` and streams the reply back. The popup shows the three section headings with placeholders and a ticking time while the model writes, then each section whole as soon as it is written, **What it does** first (or word by word, if you tick **Show answers as they are written** in the settings). You can stop it at any time.
+3. **The model answers.** The extension's service worker sends the prompt to Ollama on `localhost` (or, if you picked them, Chrome's built-in model or Claude through your Claude Code) and streams the reply back. The popup shows the three section headings with placeholders and a ticking time while the model writes, then each section whole as soon as it is written, **What it does** first (or word by word, if you tick **Show answers as they are written** in the settings). You can stop it at any time.
 4. **The popup shows three sections:** *What it does*, *Why it's needed*, and *Concerns*. Answers are cached, so clicking the same line again is instant, and **Regenerate** asks for a fresh one. **Copy** puts the answer on the clipboard as Markdown for a review comment, and **Pin** keeps a popup open (and movable by its header) while you click elsewhere, so you can compare two answers.
 5. **Ask a question** opens a chat that already knows the code and the explanation. While the chat is open, clicking other lines adds them to the same conversation.
 

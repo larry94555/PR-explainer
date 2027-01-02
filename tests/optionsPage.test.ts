@@ -1029,6 +1029,11 @@ describe('options page privacy note (PR 7.4)', () => {
     const section = doc.querySelector<HTMLElement>('#privacy')!;
     expect(section.getAttribute('aria-labelledby')).toBe('privacy-title');
     expect(section.textContent).toContain('Your code stays on this computer');
+    // The one exception, and how to tell (PR 12.4).
+    expect(section.textContent).toMatch(
+      /code you click and your chat questions are sent to\s+Anthropic/,
+    );
+    expect(section.textContent).toContain('every answer says "sent to Anthropic"');
     expect(section.textContent).toContain('sends nothing anywhere else');
     const link = section.querySelector<HTMLAnchorElement>('a')!;
     expect(link.getAttribute('href')).toMatch(/\/PRIVACY\.md$/);

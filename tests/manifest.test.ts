@@ -41,6 +41,12 @@ describe('manifest.json', () => {
     expect(manifest.description.length).toBeLessThanOrEqual(132); // Chrome Web Store limit
   });
 
+  it('does not say it only uses a local model, now that Claude can be picked (PR 12.4)', () => {
+    expect(manifest.description).toBe(
+      'Explains code in GitHub pull requests using a local LLM, or Claude through your own subscription if you pick it.',
+    );
+  });
+
   it('uses a module service worker, not an MV2 background page', () => {
     expect(manifest.background).toEqual({ service_worker: 'background.js', type: 'module' });
     expect(manifest).not.toHaveProperty('background.scripts');

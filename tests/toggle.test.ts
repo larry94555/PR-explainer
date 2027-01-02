@@ -18,6 +18,7 @@ import {
   PROGRESS_COLOR,
   setupToolbarToggle,
   toggleEnabled,
+  withClaude,
   type ActionLike,
 } from '../src/toolbarToggle';
 
@@ -375,6 +376,47 @@ describe('Whole PR progress on the toolbar icon (PR 10.7)', () => {
       click();
       await toggle.idle();
       expect(shown.get('all')).toEqual(pausedBadge(true));
+    });
+  });
+
+  describe('with Claude picked (PR 12.4)', () => {
+    const CLAUDE_LINE = 'Using Claude: code you click is sent to Anthropic';
+
+    it('puts the Claude line at the top of the tooltip, keeping the rest', () => {
+      expect(withClaude(actionBadge(true))).toEqual({
+        ...actionBadge(true),
+        title: `${CLAUDE_LINE}\nPR Explainer is on. Click to turn it off.`,
+      });
+    });
+
+    it('says so on the icon and every drawn tab, through clicks, progress and the pause, and takes it back', async () => {
+      const { storage } = fakeStorage();
+      const { action, shown, click } = fakeTabAction();
+      const toggle = setupToolbarToggle({ action, storage });
+      await toggle.showProgress(7, { done: 3, total: 10 });
+      await toggle.showClaude(true);
+      expect(shown.get('all')).toEqual(withClaude(actionBadge(true)));
+      expect(shown.get(7)).toEqual(withClaude(progressBadge({ done: 3, total: 10 }, true)));
+      await toggle.showProgress(7, { done: 4, total: 10 });
+      expect(shown.get(7)!.title!.startsWith(CLAUDE_LINE)).toBe(true);
+      await toggle.showPaused(true);
+      expect(shown.get('all')).toEqual(withClaude(pausedBadge(true)));
+      click();
+      await toggle.idle();
+      // Off still says Claude is picked: a click turns it back on.
+      expect(shown.get('all')).toEqual(withClaude(actionBadge(false)));
+
+      await toggle.showClaude(false);
+      expect(shown.get('all')).toEqual(actionBadge(false));
+      expect(shown.get(7)!.title!.includes(CLAUDE_LINE)).toBe(false);
+    });
+
+    it('does not say so with Ollama', async () => {
+      const { storage } = fakeStorage();
+      const { action, shown } = fakeTabAction();
+      const toggle = setupToolbarToggle({ action, storage });
+      await toggle.showClaude(false);
+      expect(shown.get('all')).toEqual(actionBadge(true));
     });
   });
 });

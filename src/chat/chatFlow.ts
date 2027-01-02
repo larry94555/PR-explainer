@@ -11,7 +11,11 @@
 //   any text records nothing.
 // - A failed request shows the message and fix in the panel and records
 //   nothing, so the user can just ask again.
-// In every case the panel is ready for the next question.
+// In every case the panel is ready for the next question. Each answer,
+// the explanation included, names the model that wrote it, with "· sent to
+// Anthropic" for Claude (PR 12.4): from its first piece of text, so a stopped
+// reply keeps it, and the session records it with each turn, so a reopened
+// chat says it too (review on #89).
 //
 // While the panel is open, clicking other code adds it to the conversation
 // (addCode, PR 5.4): the header names it, a "Now looking at …" note marks the
@@ -27,7 +31,8 @@
 
 import { describeRequestError } from '../clickHandler';
 import type { ChatMessage } from '../llm/types';
-import type { ChatStream } from '../messaging/client';
+import type { ChatStream, OnChunk } from '../messaging/client';
+import type { AnsweredBy } from '../popup/answeredBy';
 import type { ChatPanel, ChatPanelMessage, ChatPanelOptions, ChatSubject } from './chatPanel';
 import { formatLines } from './chatPanel';
 import {
@@ -40,8 +45,11 @@ import {
 } from './chatSession';
 
 export interface ChatFlowDeps {
-  /** Streams the model's answer to `messages`, calling `onChunk` with each piece. */
-  ask(messages: ChatMessage[], onChunk: (text: string) => void): ChatStream;
+  /**
+   * Streams the model's answer to `messages`, calling `onChunk` with each
+   * piece; the first also names the model and where it went (review on #89).
+   */
+  ask(messages: ChatMessage[], onChunk: OnChunk): ChatStream;
   /** Opens the chat panel, closing any other one. */
   openPanel(options: ChatPanelOptions): ChatPanel;
 }
@@ -61,6 +69,14 @@ export const EMPTY_ANSWER = {
  * explanation came from Regenerate) always starts a new one, even when the
  * model wrote the same text again. Without a PR name the session is not kept.
  */
+/**
+ * True when two explanations came from the same model and went to the same
+ * place, so a chat about the one can carry on for the other (review on #89).
+ */
+function sameAnsweredBy(a: AnsweredBy | undefined, b: AnsweredBy | undefined): boolean {
+  return a?.model === b?.model && a?.sentTo === b?.sentTo;
+}
+
 export function chatSessionFor(
   sessions: ChatSessions,
   pr: string | undefined,
@@ -72,7 +88,8 @@ export function chatSessionFor(
   const same =
     !regenerated &&
     existing?.context === seed.context &&
-    formatExplanation(existing.explanation) === formatExplanation(seed.explanation);
+    formatExplanation(existing.explanation) === formatExplanation(seed.explanation) &&
+    sameAnsweredBy(existing.answeredBy, seed.answeredBy);
   return same ? existing : sessions.restart(pr, seed);
 }
 
@@ -82,13 +99,21 @@ export function chatSessionFor(
  */
 export function panelMessages(session: ChatSession): ChatPanelMessage[] {
   return [
-    { role: 'assistant', text: formatExplanation(session.explanation) },
+    {
+      role: 'assistant',
+      text: formatExplanation(session.explanation),
+      ...(session.answeredBy && { answeredBy: session.answeredBy }),
+    },
     ...session.entries.flatMap((entry): ChatPanelMessage[] =>
       entry.kind === 'code'
         ? [{ role: 'note', text: codeNote(entry.about) }]
         : [
             { role: 'user', text: entry.question },
-            { role: 'assistant', text: entry.answer },
+            {
+              role: 'assistant',
+              text: entry.answer,
+              ...(entry.answeredBy && { answeredBy: entry.answeredBy }),
+            },
           ],
     ),
   ];
@@ -121,6 +146,8 @@ export function startChat(
     reply: string;
     view: ReturnType<ChatPanel['addMessage']>;
     stream?: ChatStream;
+    /** Where it went, from its first piece (review on #89). */
+    answeredBy?: AnsweredBy;
   }
   // The answer being written, if any. Each request checks it is still the
   // pending one, so a stopped request cannot write into the panel.
@@ -144,8 +171,13 @@ export function startChat(
     pending = turn;
     panel.setBusy(true);
     const current = () => pending === turn;
-    const stream = deps.ask(messages, (chunk) => {
+    const stream = deps.ask(messages, (chunk, by) => {
       if (!current()) return;
+      // Named before the text shows, and kept with a stopped reply.
+      if (by) {
+        turn.answeredBy = by;
+        turn.view.setAnsweredBy(by);
+      }
       turn.reply += chunk;
       turn.view.update(turn.reply);
     });
@@ -160,10 +192,17 @@ export function startChat(
         if (!current()) return;
         if (result.status === 'failed') {
           turn.view.showError(result.message, result.fix);
-        } else if (session.addTurn(question, result.answer)) {
-          turn.view.update(result.answer);
         } else {
-          turn.view.showError(EMPTY_ANSWER.message, EMPTY_ANSWER.fix);
+          const by: AnsweredBy = {
+            model: result.model,
+            ...(result.sentTo && { sentTo: result.sentTo }),
+          };
+          if (session.addTurn(question, result.answer, by)) {
+            turn.view.setAnsweredBy(by);
+            turn.view.update(result.answer);
+          } else {
+            turn.view.showError(EMPTY_ANSWER.message, EMPTY_ANSWER.fix);
+          }
         }
         finish();
         recordQueued();
@@ -184,7 +223,8 @@ export function startChat(
     finish();
     turn.stream?.stop();
     turn.view.showStopped();
-    session.addTurn(turn.question, turn.reply);
+    // The reply so far keeps the model it came from (review on #89).
+    session.addTurn(turn.question, turn.reply, turn.answeredBy);
     recordQueued();
   };
 
@@ -203,7 +243,7 @@ export function startChat(
     panel.clear();
     for (const message of panelMessages(session)) {
       if (message.role === 'note') panel.addNote(message.text);
-      else panel.addMessage(message.role, message.text);
+      else panel.addMessage(message.role, message.text, message.answeredBy);
     }
     panel.setSubject(subject);
     panel.focus();

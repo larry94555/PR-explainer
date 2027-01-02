@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "PR Explainer",
   "version": "0.1.0",
-  "description": "Explains code in GitHub pull requests using a local LLM.",
+  "description": "Explains code in GitHub pull requests using a local LLM, or Claude through your own subscription if you pick it.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxcavl5fL4awnGd/lV5WRDB+wwaUcsYaMsblnVOahTg+ZV8HZ6618jXcdoE1u/06t8rQ60+5AhVrfoyFD6U4IC2WgMoaz66XEc0PeKcY/TTu8FNEG8gBK4qCHH0CxI25B9jgAeJ4uJkBTk2Q5IasVcNj2i7euluXDIHP//9odQuZxfjA7mMxeKbrMfj+XRKQGhdE3LPDj2QtKTZy5nHs4DzhX5qfjXrNRX/sRcRW+a3JlbJIR/Z4NcpsT6HqRHXjkougsMjIhpMYVnhHqKxvEQXYJeKBo7iUessVixgQqsfa6ofV/Cj32i84suhuu5gPOHhFMgI8qQD1+EaD6mCP1awIDAQAB",
   "icons": {
     "16": "icons/icon16.png",

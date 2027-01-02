@@ -236,6 +236,7 @@ function setup(isEnabled?: () => boolean) {
         elapsedMs: 0,
         showLoading: () => {},
         showPartial: () => {},
+        showAnsweredBy: () => {},
         showExplanation: () => {},
         showError: () => {},
         showPrompt: () => {},

@@ -19,6 +19,8 @@ import {
   STOPPED_EMPTY,
   type AnchorRect,
 } from '../src/popup/popup';
+import { answeredByLabel, claudeLabel, EXPLAIN_SENT_TITLE } from '../src/popup/answeredBy';
+import { claudeModelLabel } from '../src/llm/claudeCodeClient';
 
 const ANCHOR: AnchorRect = { top: 100, bottom: 120, left: 40 };
 
@@ -991,6 +993,100 @@ describe('popup', () => {
       regenerateButton().click();
       expect(onRegenerate).not.toHaveBeenCalled();
       expect(popup.state).toBe('streaming');
+    });
+  });
+
+  describe('says when code was sent to Anthropic (PR 12.4)', () => {
+    const model = () => shadow().querySelector<HTMLElement>('.model')!;
+    const row = () => shadow().querySelector<HTMLElement>('.answered-by')!;
+
+    it('names the Claude model with "· sent to Anthropic" on a header row, and what was sent in its tooltip', () => {
+      const popup = openPopup(ANCHOR);
+      popup.showExplanation(SAMPLE, 'claude-haiku-5-5', undefined, 'anthropic');
+      expect(row().hidden).toBe(false);
+      expect(row().parentElement!.className).toBe('header');
+      expect(row().textContent).toBe('Claude Haiku · sent to Anthropic');
+      expect(row().title).toBe(`claude-haiku-5-5\n${EXPLAIN_SENT_TITLE}`);
+      expect(row().title).toContain("the PR's title and description");
+      // Named once, on its own row, where the first row has no room for it.
+      expect(model().textContent).toBe('');
+    });
+
+    it.each([
+      ['Ollama', 'qwen2.5-coder:7b'],
+      ["Chrome's built-in model", 'chrome-built-in'],
+    ])('says nothing of Anthropic for %s', (_server, name) => {
+      const popup = openPopup(ANCHOR);
+      popup.showExplanation(SAMPLE, name);
+      expect(model().textContent).toBe(name);
+      expect(model().title).toBe(name);
+      expect(row().hidden).toBe(true);
+      expect(shadow().textContent).not.toContain('Anthropic');
+    });
+
+    it('labels a cached Claude answer too', () => {
+      const popup = openPopup(ANCHOR);
+      popup.showExplanation(SAMPLE, 'claude-sonnet-5-6', { elapsedMs: 3000 }, 'anthropic');
+      expect(row().textContent).toBe('Claude Sonnet · sent to Anthropic');
+      expect(shadow().querySelector('.elapsed')!.textContent).toBe('From cache · took 3.0 s');
+    });
+
+    it('drops the label on Regenerate until the new answer says where it went', () => {
+      const popup = openPopup(ANCHOR, { onRegenerate: () => {} });
+      popup.showExplanation(SAMPLE, 'claude-haiku-5-5', undefined, 'anthropic');
+      shadow().querySelector<HTMLButtonElement>('button.regenerate')!.click();
+      expect(row().hidden).toBe(true);
+      expect(shadow().querySelector('.loading')!.textContent).toBe(
+        'Explaining with claude-haiku-5-5…',
+      );
+      // Model server moved back to Ollama: the new answer is not labelled.
+      popup.showExplanation(SAMPLE, 'qwen2.5-coder:7b');
+      expect(model().textContent).toBe('qwen2.5-coder:7b');
+      expect(row().hidden).toBe(true);
+      // Still on Claude: labelled again.
+      shadow().querySelector<HTMLButtonElement>('button.regenerate')!.click();
+      popup.showExplanation(SAMPLE, 'claude-haiku-5-5', undefined, 'anthropic');
+      expect(row().textContent).toBe('Claude Haiku · sent to Anthropic');
+    });
+
+    it('names Claude as the first text streams in, keeps it on Stop, and drops it on an error (review on #89)', () => {
+      const popup = openPopup(ANCHOR, { streamAnswers: true });
+      popup.showLoading('haiku');
+      popup.showAnsweredBy({ model: 'haiku', sentTo: 'anthropic' });
+      popup.showPartial('Adds a');
+      expect(row().textContent).toBe('Claude Haiku · sent to Anthropic');
+      shadow().querySelector<HTMLButtonElement>('button.stop')!.click();
+      expect(popup.state).toBe('stopped');
+      expect(row().textContent).toBe('Claude Haiku · sent to Anthropic');
+
+      const again = openPopup(ANCHOR);
+      again.showAnsweredBy({ model: 'haiku', sentTo: 'anthropic' });
+      again.showError('Usage limit reached.', 'Try later.');
+      expect(row().hidden).toBe(true);
+    });
+
+    it('names a local model as its text streams, with no mention of Anthropic', () => {
+      const popup = openPopup(ANCHOR, { streamAnswers: true });
+      popup.showAnsweredBy({ model: 'qwen2.5-coder:7b' });
+      popup.showPartial('Adds a');
+      expect(model().textContent).toBe('qwen2.5-coder:7b');
+      expect(row().hidden).toBe(true);
+    });
+
+    it("names the Claude models as the service worker's claudeModelLabel does", () => {
+      for (const name of [
+        'haiku',
+        'sonnet',
+        'opus',
+        'claude-opus-5-6',
+        'claude-haiku-5-5',
+        'other',
+      ]) {
+        expect(claudeLabel(name)).toBe(claudeModelLabel(name));
+      }
+      expect(answeredByLabel({ model: 'opus', sentTo: 'anthropic' })).toBe(
+        'Claude Opus · sent to Anthropic',
+      );
     });
   });
 

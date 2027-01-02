@@ -25,6 +25,7 @@
 import { thinkOption, type ContextSizer, type ThinkingCheck } from '../llm/contextSize';
 import { describeLlmError, llmErrorKind, type Platform } from '../llm/describeLlmError';
 import type { LoadedWindowMemory } from '../llm/loadedWindow';
+import { provenanceOf, sentToOf, type Provenance, type SentTo } from '../llm/sentTo';
 import type { ChatMessage, LlmClient, LlmErrorKind } from '../llm/types';
 import { createRoundTripLog, type RoundTripLog, type RoundTripSink } from '../net/roundTrips';
 import { chatResponseTokens, chatSettings, type Settings } from '../settings';
@@ -35,7 +36,13 @@ export interface ChatPayload {
 }
 
 export type ChatResult =
-  | { status: 'done'; answer: string; model: string }
+  | {
+      status: 'done';
+      answer: string;
+      model: string;
+      /** Set when the question was sent to Anthropic (PR 12.4). */
+      sentTo?: SentTo;
+    }
   | {
       status: 'failed';
       message: string;
@@ -46,7 +53,7 @@ export type ChatResult =
 
 export interface ChatStreamOptions {
   /** Called with each piece of the answer as the model writes it. */
-  onChunk?(text: string): void;
+  onChunk?(text: string, provenance?: Provenance): void;
   /** Cancels the request (the chat panel's Stop button, or the panel closing). */
   signal?: AbortSignal;
 }
@@ -117,13 +124,15 @@ export function createChatHandler(deps: ChatDeps) {
       let answer = '';
       let next = await stream.next();
       while (!next.done) {
+        // The first piece says where the question went (review on #89).
+        const first = Boolean(next.value) && !answer;
         answer += next.value;
-        onChunk?.(next.value);
+        onChunk?.(next.value, first ? provenanceOf(settings) : undefined);
         next = await stream.next();
       }
       // Without a window the server used its own, which is not known here.
       windowTicket?.done();
-      return { status: 'done', answer, model: next.value.model };
+      return { status: 'done', answer, model: next.value.model, ...sentToOf(settings) };
     } catch (error) {
       windowTicket?.failed();
       const { message, fix } = describeLlmError(error, {

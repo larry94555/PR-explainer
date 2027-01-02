@@ -52,10 +52,14 @@
 // handler in src/background.ts), so the tests drive it with a fake.
 
 import type { ExplainPayload } from './explainHandler';
+import type { Provenance } from '../llm/sentTo';
 
 /** Highest first. Only clicks start straight away. */
 export const PRIORITIES = ['click', 'hovered', 'on-screen', 'near-screen', 'rest'] as const;
 export type JobPriority = (typeof PRIORITIES)[number];
+
+/** A job's priority as it runs: `press` for a click that is only a mouse press so far. */
+export type RunPriority = JobPriority | 'press';
 
 export const DEFAULT_CONCURRENCY = 1;
 
@@ -113,10 +117,19 @@ export interface QueueEvent {
 }
 
 export interface QueueDeps<P, R> {
-  /** `priority` is the job's as it starts: a background job a click joined is a click. */
+  /**
+   * `priority` is the job's as it starts: a background job a click joined is
+   * a click. One whose only clicks are mouse presses not yet clicked
+   * (AddOptions.press) runs as `press`, so a press can never make background
+   * work a click (review on #89).
+   */
   run(
     payload: P,
-    options: { signal: AbortSignal; onChunk(text: string): void; priority: JobPriority },
+    options: {
+      signal: AbortSignal;
+      onChunk(text: string, provenance?: Provenance): void;
+      priority: RunPriority;
+    },
   ): Promise<R>;
   /** True when a result is a failure (a background job is then tried once more). */
   failed?(result: R): boolean;
@@ -140,10 +153,19 @@ export interface QueueDeps<P, R> {
 }
 
 export interface AddOptions {
-  /** Pieces of the answer as they are written. Only clicks get them. */
-  onChunk?(text: string): void;
+  /**
+   * Pieces of the answer as they are written, the first with where it went
+   * (review on #89). Only clicks get them.
+   */
+  onChunk?(text: string, provenance?: Provenance): void;
   /** Aborting it means this caller has gone. */
   signal?: AbortSignal;
+  /**
+   * A mouse press, before its click (PR 11.1). It moves its job up as a click
+   * does, but the job runs as `press` unless a real click also waits on it
+   * (review on #89).
+   */
+  press?: true;
 }
 
 export interface PrefetchQueue<P, R> {
@@ -218,7 +240,9 @@ interface Caller<R> {
   held?: true;
   /** The tab that asked, so closing it lets go of only its own callers. */
   tab?: number;
-  onChunk?(text: string): void;
+  /** A mouse press, not yet a click (AddOptions.press). */
+  press?: true;
+  onChunk?(text: string, provenance?: Provenance): void;
   resolve(result: R): void;
   reject(error: unknown): void;
 }
@@ -230,7 +254,13 @@ interface Job<P, R> {
   front: number;
   attempts: number;
   callers: Set<Caller<R>>;
-  run?: { controller: AbortController; chunks: string[]; startedAt: number };
+  run?: {
+    controller: AbortController;
+    chunks: string[];
+    startedAt: number;
+    /** Where the request went, from its first piece (review on #89). */
+    provenance?: Provenance;
+  };
 }
 
 function abortError(): Error {
@@ -298,7 +328,7 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
 
   const start = (job: Job<P, R>) => {
     const controller = new AbortController();
-    const run = { controller, chunks: [] as string[], startedAt: now() };
+    const run: NonNullable<Job<P, R>['run']> = { controller, chunks: [], startedAt: now() };
     job.run = run;
     job.attempts += 1;
     emit('started', job);
@@ -330,11 +360,12 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
     try {
       reply = deps.run(job.spec.payload, {
         signal: controller.signal,
-        priority: job.spec.priority,
-        onChunk: (text) => {
+        priority: runPriority(job),
+        onChunk: (text, provenance) => {
           if (job.run !== run) return;
           run.chunks.push(text);
-          for (const caller of job.callers) if (caller.click) caller.onChunk?.(text);
+          if (provenance) run.provenance = provenance;
+          for (const caller of job.callers) if (caller.click) caller.onChunk?.(text, provenance);
         },
       });
     } catch (error) {
@@ -386,6 +417,13 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
       if (other !== keep && other.spec.priority !== 'click') putBack(other);
     }
   };
+
+  /** A click job with presses for its only clicks runs as `press` (review on #89). */
+  const runPriority = (job: Job<P, R>): RunPriority =>
+    job.spec.priority === 'click' &&
+    ![...job.callers].some((caller) => caller.click && !caller.press)
+      ? 'press'
+      : job.spec.priority;
 
   /** Starts a click at once, stopping the background jobs in its way. */
   const startClick = (job: Job<P, R>) => {
@@ -459,6 +497,7 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
       const caller: Caller<R> = {
         click,
         ...(spec.tab !== undefined && { tab: spec.tab }),
+        ...(click && options.press && { press: true as const }),
         onChunk: options.onChunk,
         resolve,
         reject,
@@ -472,7 +511,7 @@ export function createPrefetchQueue<P, R>(deps: QueueDeps<P, R>): PrefetchQueue<
         emit('joined', job);
         // What the model has written so far, then the rest as it comes.
         const soFar = job.run?.chunks.join('');
-        if (click && soFar) options.onChunk?.(soFar);
+        if (click && soFar) options.onChunk?.(soFar, job.run?.provenance);
         // A click joining a running job keeps it going and stops the other
         // background jobs, as a new click would.
         if (click && job.run) startClick(job);

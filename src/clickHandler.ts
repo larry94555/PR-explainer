@@ -29,7 +29,8 @@ import { contextFromHunk, DEFAULT_CONTEXT, formatContext } from './lineContext';
 import type { Explanation } from './explain/parseExplanation';
 import type { CodeSpan } from './fileContext';
 import type { LlmTimings } from './llm/types';
-import type { ExplainStream } from './messaging/client';
+import type { AnsweredBy } from './popup/answeredBy';
+import type { ExplainStream, OnChunk } from './messaging/client';
 import type { Popup, PopupAnchor, PopupOptions } from './popup/popup';
 import { createClickTrace, type ClickTrace } from './trace/clickTrace';
 import type { TraceTask } from './trace/types';
@@ -56,7 +57,7 @@ export interface ClickHandlerDeps {
    */
   explain(
     context: string,
-    onChunk: (text: string) => void,
+    onChunk: OnChunk,
     options: {
       fresh: boolean;
       code?: CodeSpan;
@@ -65,6 +66,11 @@ export interface ClickHandlerDeps {
       debugId?: string;
       /** The line's name, for the background queue in the debug window (PR 10.3). */
       job?: ExplainJobInfo;
+      /**
+       * Sent on the mouse press, before the click (PR 11.1). With Claude the
+       * service worker holds it, sending nothing (review on #89).
+       */
+      press?: true;
     },
   ): ExplainStream;
   /**
@@ -262,10 +268,13 @@ interface Pressed {
   endPressed: () => void;
   stream: ExplainStream;
   sink: {
-    /** The reply so far, kept until the click's popup takes over the stream. */
-    chunks: string[];
+    /**
+     * The reply so far, kept until the click's popup takes over the stream,
+     * with where it went (review on #89).
+     */
+    chunks: [text: string, answeredBy?: AnsweredBy][];
     /** The popup's chunk callback, once the click has opened it. */
-    onChunk?: (text: string) => void;
+    onChunk?: OnChunk;
   };
   x: number;
   y: number;
@@ -313,8 +322,8 @@ export function createClickHandler(deps: ClickHandlerDeps): ClickHandler {
     const sink: Pressed['sink'] = { chunks: [] };
     const stream = deps.explain(
       request.text,
-      (chunk) => (sink.onChunk ? sink.onChunk(chunk) : sink.chunks.push(chunk)),
-      { fresh: false, ...(request.code && { code: request.code }), trace },
+      (chunk, by) => (sink.onChunk ? sink.onChunk(chunk, by) : sink.chunks.push([chunk, by])),
+      { fresh: false, ...(request.code && { code: request.code }), trace, press: true },
     );
     // Seen to by the popup once the click opens it; until then a failure
     // must not be reported as unhandled.
@@ -398,10 +407,11 @@ export function createClickHandler(deps: ClickHandlerDeps): ClickHandler {
       adopted = true;
       // After the popup has the stream, so it takes the reply so far.
       queueMicrotask(() => {
-        for (const chunk of press.sink.chunks.splice(0)) onChunk(chunk);
+        for (const [chunk, by] of press.sink.chunks.splice(0)) onChunk(chunk, by);
         press.sink.onChunk = onChunk;
       });
-      return press.stream;
+      // With Claude the press sent nothing (review on #89): the click asks now.
+      return askAgainIfHeld(press.stream, () => deps.explain(context, onChunk, options));
     };
     explainCode({ ...deps, explain }, press.request, press.row, undefined, press.trace);
     // The chat took the code after all (it opened during the press).
@@ -564,8 +574,9 @@ export function explainInPopup(
   let trace = firstTrace ?? createClickTrace();
   const report = (timing: Omit<ExplainTiming, 'elapsedMs' | 'firstChunkMs'>) =>
     deps.onTiming?.({ elapsedMs: popup.elapsedMs, ...timing, firstChunkMs });
-  // The explanation the popup shows, for Ask a question.
+  // The explanation the popup shows, for Ask a question, and its model.
   let explanation: Explanation | undefined;
+  let answeredBy: AnsweredBy | undefined;
   let regenerated = false;
   // What a rating says about the answer shown (PR 11.11): never its text.
   let rated: Omit<RatingUpdate, 'rating' | 'ratedAt'> | undefined;
@@ -599,7 +610,16 @@ export function explainInPopup(
     // explanation is shown.
     ...(openChat && {
       onAsk: () => {
-        if (explanation) openChat({ context: text, explanation, subject, regenerated, anchor });
+        if (explanation) {
+          openChat({
+            context: text,
+            explanation,
+            ...(answeredBy && { answeredBy }),
+            subject,
+            regenerated,
+            anchor,
+          });
+        }
       },
     }),
   });
@@ -624,6 +644,7 @@ export function explainInPopup(
   const ask = (fresh: boolean): ExplainStream => {
     firstChunkMs = undefined;
     explanation = undefined;
+    answeredBy = undefined;
     rated = undefined;
     regenerated = fresh;
     let reply = '';
@@ -631,10 +652,12 @@ export function explainInPopup(
     const current = () => latest === request && waiting();
     const request: ExplainStream = deps.explain(
       text,
-      (chunk) => {
+      (chunk, by) => {
         if (!current()) return;
         firstChunkMs ??= popup.elapsedMs;
         reply += chunk;
+        // Said before the text shows, and kept if Stop is pressed (review on #89).
+        if (by) popup.showAnsweredBy(by);
         popup.showPartial(reply);
       },
       { fresh, ...(code && { code }), trace: requestTrace },
@@ -646,8 +669,9 @@ export function explainInPopup(
         requestTrace.addWorker(result.trace);
         if (result.status === 'done') {
           explanation = result.explanation;
+          answeredBy = { model: result.model, ...(result.sentTo && { sentTo: result.sentTo }) };
           rated = ratingOf(result, popup.elapsedMs);
-          popup.showExplanation(result.explanation, result.model, result.cached);
+          popup.showExplanation(result.explanation, result.model, result.cached, result.sentTo);
         } else {
           // Ollama is not running and Chrome's built-in model is ready (PR 11.13).
           const useBuiltIn = deps.useBuiltInModel;
@@ -691,6 +715,28 @@ export function explainInPopup(
     return request;
   };
   let stream = ask(false);
+}
+
+/**
+ * `stream`, or, when the service worker held it back as a press with Claude
+ * (review on #89), the stream `again` opens in its place. Stopping stops
+ * whichever is running.
+ */
+export function askAgainIfHeld(stream: ExplainStream, again: () => ExplainStream): ExplainStream {
+  let current = stream;
+  let stopped = false;
+  const result = stream.result.then((first) => {
+    if (stopped || first.status !== 'failed' || first.held !== 'press') return first;
+    current = again();
+    return current.result;
+  });
+  return {
+    result,
+    stop: () => {
+      stopped = true;
+      current.stop();
+    },
+  };
 }
 
 /** A new id for an answer shown, so rating it again replaces its rating. */

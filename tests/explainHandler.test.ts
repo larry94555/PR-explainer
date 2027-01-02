@@ -530,6 +530,127 @@ describe('explain handler', () => {
       expect(client.chatStream).toHaveBeenCalledTimes(2);
     });
 
+    it('marks a Claude answer as sent to Anthropic, and the cache keeps it with the answer (PR 12.4)', async () => {
+      const store = new Map<string, unknown>();
+      const { client } = setup(streamOf(DONE, undefined, 'claude-haiku-5-5'));
+      let settings: Settings = { ...SETTINGS, modelServer: 'claude', model: 'haiku' };
+      const handler = createExplainHandler({
+        getSettings: async () => settings,
+        createClient: () => client,
+        platform: 'other',
+        cache: {
+          get: async (key) => (store.get(key) as never) ?? null,
+          set: async (key, value) => void store.set(key, value),
+          list: async () => [],
+          lastUsed: async (key) => (store.has(key) ? 0 : null),
+          remove: async (key) => void store.delete(key),
+          clear: async () => store.clear(),
+        },
+      });
+      const ask = () => handler({ context: SAMPLE_CONTEXT, pr: 'o/r#1' });
+      const fresh = await ask();
+      expect(fresh).toMatchObject({ status: 'done', sentTo: 'anthropic' });
+      expect([...store.values()]).toEqual([expect.objectContaining({ sentTo: 'anthropic' })]);
+      const cached = await ask();
+      expect(cached).toMatchObject({ status: 'done', sentTo: 'anthropic', cached: {} });
+
+      // Back on Ollama: a new answer written on the laptop, not labelled.
+      settings = { ...settings, modelServer: 'ollama', model: 'qwen2.5-coder:7b' };
+      const local = await ask();
+      expect(local.status === 'done' && local.cached).toBeFalsy();
+      expect(local).not.toHaveProperty('sentTo');
+      expect([...store.values()].filter((v) => !(v as { sentTo?: string }).sentTo)).toHaveLength(1);
+
+      // The Claude answer is still labelled when it is shown again.
+      settings = { ...settings, modelServer: 'claude', model: 'haiku' };
+      expect(await ask()).toMatchObject({ sentTo: 'anthropic', cached: {} });
+    });
+
+    it('labels a Claude answer saved before the mark existed, and leaves local answers alone (review on #89)', async () => {
+      const store = new Map<string, unknown>();
+      const { client } = setup(streamOf(DONE, undefined, 'claude-haiku-5-5'));
+      const claude: Settings = { ...SETTINGS, modelServer: 'claude', model: 'haiku' };
+      let settings = claude;
+      const handler = createExplainHandler({
+        getSettings: async () => settings,
+        createClient: () => client,
+        platform: 'other',
+        cache: {
+          get: async (key) => (store.get(key) as never) ?? null,
+          set: async (key, value) => void store.set(key, value),
+          list: async () => [],
+          lastUsed: async (key) => (store.has(key) ? 0 : null),
+          remove: async (key) => void store.delete(key),
+          clear: async () => store.clear(),
+        },
+      });
+      const ask = () => handler({ context: SAMPLE_CONTEXT, pr: 'o/r#1' });
+      // Under Claude's key, as PRs 12.2 and 12.3 saved it: no mark.
+      await ask();
+      const [claudeKey] = [...store.keys()];
+      const legacy = { ...(store.get(claudeKey!) as object) };
+      delete (legacy as { sentTo?: string }).sentTo;
+      store.set(claudeKey!, legacy);
+      expect(await ask()).toMatchObject({ cached: {}, sentTo: 'anthropic' });
+
+      // An Ollama answer under its own key, even one naming a Claude-like model.
+      settings = { ...SETTINGS, model: 'claude-haiku-5-5' };
+      await ask();
+      const local = await ask();
+      expect(local).toMatchObject({ cached: {} });
+      expect(local).not.toHaveProperty('sentTo');
+    });
+
+    it('holds a press with Claude, sending nothing, and runs one with Ollama at once (review on #89)', async () => {
+      const claude = setup(streamOf(DONE), { ...SETTINGS, modelServer: 'claude', model: 'haiku' });
+      const held = await claude.handler({ context: SAMPLE_CONTEXT, press: true });
+      expect(held).toMatchObject({ status: 'failed', held: 'press' });
+      expect(claude.createClient).not.toHaveBeenCalled();
+      expect(claude.client.chatStream).not.toHaveBeenCalled();
+      // The click that follows is sent.
+      expect(await claude.handler({ context: SAMPLE_CONTEXT })).toMatchObject({ status: 'done' });
+
+      const local = setup(streamOf(DONE));
+      expect(await local.handler({ context: SAMPLE_CONTEXT, press: true })).toMatchObject({
+        status: 'done',
+      });
+    });
+
+    it('holds a queue run as a press with Claude even when the payload lost the press (review on #89)', async () => {
+      const claude = setup(streamOf(DONE), { ...SETTINGS, modelServer: 'claude', model: 'haiku' });
+      expect(
+        await claude.handler({ context: SAMPLE_CONTEXT }, { priority: 'press' }),
+      ).toMatchObject({ status: 'failed', held: 'press' });
+      expect(claude.client.chatStream).not.toHaveBeenCalled();
+      expect(
+        await claude.handler({ context: SAMPLE_CONTEXT }, { priority: 'click' }),
+      ).toMatchObject({ status: 'done' });
+    });
+
+    it('says where the request went with its first piece only (review on #89)', async () => {
+      const claude = setup(streamOf(['## What', ' it does']), {
+        ...SETTINGS,
+        modelServer: 'claude',
+        model: 'haiku',
+      });
+      const pieces: unknown[][] = [];
+      await claude.handler(
+        { context: SAMPLE_CONTEXT },
+        { onChunk: (...args) => pieces.push(args) },
+      );
+      expect(pieces).toEqual([
+        ['## What', { model: 'haiku', sentTo: 'anthropic' }],
+        [' it does', undefined],
+      ]);
+      const local = setup(streamOf(['Hi']));
+      const localPieces: unknown[][] = [];
+      await local.handler(
+        { context: SAMPLE_CONTEXT },
+        { onChunk: (...args) => localPieces.push(args) },
+      );
+      expect(localPieces).toEqual([['Hi', { model: SETTINGS.model }]]);
+    });
+
     it('sends a Context size the user set as it is, without asking what is loaded', async () => {
       const { handler, client } = setup(streamOf(DONE), { ...SETTINGS, contextTokens: 8192 });
       await handler({ context: SAMPLE_CONTEXT });

@@ -111,7 +111,12 @@ export type ExplainPortRequest = { type: 'start' } & ExplainPayload;
 
 /** What the service worker sends back over a stream port with result type R. */
 export type StreamPortMessage<R> =
-  | { type: 'chunk'; text: string }
+  | {
+      type: 'chunk';
+      text: string;
+      /** With the first piece: the model it went to, and where (review on #89). */
+      answeredBy?: { model: string; sentTo?: 'anthropic' };
+    }
   | { type: 'result'; result: R }
   | { type: 'error'; error: SerializedError };
 

@@ -4,6 +4,7 @@
 import type { ChatPayload, ChatResult } from '../chat/chatHandler';
 import type { ExplainPayload, ExplainResult } from '../explain/explainHandler';
 import type { HunkPayload, HunkResult } from '../explain/hunkHandler';
+import { readAnsweredBy, type AnsweredBy } from '../popup/answeredBy';
 import type {
   ChatPortName,
   ChatPortRequest,
@@ -99,6 +100,11 @@ export interface PortStream<R> {
 }
 
 export type ExplainStream = PortStream<ExplainResult>;
+/**
+ * Called with each piece of a reply. The first piece also says which model
+ * it went to, and whether to Anthropic (review on #89).
+ */
+export type OnChunk = (text: string, answeredBy?: AnsweredBy) => void;
 export type ChatStream = PortStream<ChatResult>;
 
 function isPortMessage<R>(value: unknown): value is StreamPortMessage<R> {
@@ -113,7 +119,7 @@ function isPortMessage<R>(value: unknown): value is StreamPortMessage<R> {
  */
 export function openExplainStream(
   payload: ExplainPayload,
-  onChunk: (text: string) => void,
+  onChunk: OnChunk,
   runtime: PortRuntime = chrome.runtime,
 ): ExplainStream {
   const request: ExplainPortRequest = { type: 'start', ...payload };
@@ -140,7 +146,7 @@ export function openHunkStream(
  */
 export function openChatStream(
   payload: ChatPayload,
-  onChunk: (text: string) => void,
+  onChunk: OnChunk,
   runtime: PortRuntime = chrome.runtime,
 ): ChatStream {
   const request: ChatPortRequest = { type: 'start', ...payload };
@@ -190,7 +196,7 @@ export function openAfter<T, R>(
 function openStream<R>(
   name: string,
   request: { type: 'start' },
-  onChunk: (text: string) => void,
+  onChunk: OnChunk,
   runtime: PortRuntime,
 ): PortStream<R> {
   let resolveResult!: (result: R) => void;
@@ -221,7 +227,8 @@ function openStream<R>(
     port = runtime.connect({ name });
     port.onMessage.addListener((message) => {
       if (settled || !isPortMessage<R>(message)) return;
-      if (message.type === 'chunk') onChunk(message.text);
+      if (message.type === 'chunk')
+        onChunk(message.text, readAnsweredBy(message.answeredBy).answeredBy);
       else if (message.type === 'result') finish(() => resolveResult(message.result));
       else if (message.type === 'error') {
         finish(() => rejectResult(new RequestError(message.error.message, message.error.name)));

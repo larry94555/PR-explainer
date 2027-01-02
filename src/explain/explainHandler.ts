@@ -67,6 +67,7 @@ import { describeLlmError, llmErrorKind, type Platform } from '../llm/describeLl
 import { createRoundTripLog, type RoundTripLog, type RoundTripSink } from '../net/roundTrips';
 import type { LoadedWindowMemory } from '../llm/loadedWindow';
 import { chooseNumCtx } from '../llm/numCtx';
+import { provenanceOf, readSentTo, sentToOf, type Provenance, type SentTo } from '../llm/sentTo';
 import type { ChatMessage, LlmClient, LlmErrorKind, LlmTimings } from '../llm/types';
 import { backgroundAllowed, CLAUDE_BACKGROUND_OFF, type Settings } from '../settings';
 import { cachedKind, explainCacheKey, type CachedKind, type ExplainCache } from './explainCache';
@@ -95,6 +96,11 @@ export interface ExplainPayload {
   cause?: 'click' | 'hover' | 'ahead';
   /** Groups this request's round trips with the click's in the debug log (PR 9.3). */
   debugId?: string;
+  /**
+   * Started on the mouse press, before the click (PR 11.1). With Claude it
+   * is held: nothing is sent until the click asks again (review on #89).
+   */
+  press?: true;
   /**
    * For the background queue (PR 10.3, src/explain/prefetchQueue.ts): a name
    * for the line, such as "src/a.ts:added:12", and where it is in the PR.
@@ -169,6 +175,8 @@ export type ExplainResult =
       status: 'done';
       explanation: Explanation;
       model: string;
+      /** Set when the code was sent to Anthropic (PR 12.4): a Claude answer, fresh or cached. */
+      sentTo?: SentTo;
       cached?: CachedInfo;
       /**
        * The answer's cache key (PR 11.11), so a rating can name the answer
@@ -193,6 +201,11 @@ export type ExplainResult =
       fix: string;
       /** Why the model call failed, when it did (PR 11.6: tells Ollama is down). */
       kind?: LlmErrorKind;
+      /**
+       * A press's request held back with Claude (review on #89): nothing was
+       * sent, and the click that follows asks again.
+       */
+      held?: 'press';
       /**
        * Ollama is not running and Chrome's built-in model is ready (PR 11.13):
        * the popup offers to use it instead. Added by the service worker.
@@ -224,7 +237,7 @@ function promptText(messages: ChatMessage[]): string {
 
 export interface ExplainStreamOptions {
   /** Called with each piece of the reply as the model writes it. */
-  onChunk?(text: string): void;
+  onChunk?(text: string, provenance?: Provenance): void;
   /** Cancels the request (the popup's Stop button, or the popup closing). */
   signal?: AbortSignal;
   /**
@@ -339,6 +352,12 @@ export const CLAUDE_BACKGROUND_FAILURE = Object.freeze({
   fix: 'Click the line to explain it.',
 });
 
+/** A press's request with Claude (review on #89): the click asks again. */
+export const CLAUDE_PRESS_HELD = Object.freeze({
+  message: 'With Claude, nothing is sent until the click.',
+  fix: 'Click the line to explain it.',
+});
+
 export function createExplainHandler(deps: ExplainDeps) {
   return async (
     payload: ExplainPayload,
@@ -367,6 +386,13 @@ export function createExplainHandler(deps: ExplainDeps) {
     // With Claude, only clicks send code (review on #88). Checked on the
     // settings this request goes on to use, so a change of Model server
     // while it waited cannot send a background job to Anthropic.
+    // A press may end in a drag or no click at all, and a request to
+    // Anthropic cannot be taken back, so with Claude only the click sends
+    // (review on #89). Checked on these same settings, which pick the client,
+    // for a press's own request and for any job only a press moved up.
+    if ((payload.press === true || priority === 'press') && settings.modelServer === 'claude') {
+      return { status: 'failed', ...CLAUDE_PRESS_HELD, held: 'press', trace: trace() };
+    }
     if (!backgroundAllowed(settings, priority)) {
       return { status: 'failed', ...CLAUDE_BACKGROUND_FAILURE, trace: trace() };
     }
@@ -454,6 +480,10 @@ export function createExplainHandler(deps: ExplainDeps) {
           status: 'done',
           explanation: hit.explanation,
           model: hit.model,
+          // A key made with Claude is Claude's alone (review on #87), so an
+          // answer saved under it before the mark existed was sent too
+          // (review on #89).
+          ...(settings.modelServer === 'claude' ? sentToOf(settings) : readSentTo(hit.sentTo)),
           cached: {
             elapsedMs: hit.elapsedMs,
             savedAt: hit.savedAt,
@@ -529,9 +559,11 @@ export function createExplainHandler(deps: ExplainDeps) {
       let content = '';
       let next = await stream.next();
       while (!next.done) {
+        // The first piece says where the request went (review on #89).
+        const first = Boolean(next.value) && firstChunkAt === undefined;
         if (next.value) firstChunkAt ??= now();
         content += next.value;
-        onChunk?.(next.value);
+        onChunk?.(next.value, first ? provenanceOf(settings) : undefined);
         next = await stream.next();
       }
       modelTask();
@@ -556,6 +588,7 @@ export function createExplainHandler(deps: ExplainDeps) {
                 savedAt: now(),
                 ...(payload.cause === 'ahead' && { prefetched: true }),
                 kind: cause,
+                ...sentToOf(settings),
               },
               payload.pr,
             )
@@ -566,6 +599,7 @@ export function createExplainHandler(deps: ExplainDeps) {
         status: 'done',
         explanation,
         model,
+        ...sentToOf(settings),
         ...(cache && key && { key }),
         ...(prompt && { prompt }),
         ...(timings && { timings }),

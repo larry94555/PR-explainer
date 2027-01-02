@@ -14,6 +14,7 @@
 
 import type { ChatRole, ChatSubject } from './chatPanel';
 import type { Theme } from '../theme';
+import type { AnsweredBy } from '../popup/answeredBy';
 
 // Each side keeps its own copy of the name; this type makes TypeScript check they match.
 export type SidePanelPortName = 'pr-explainer:sidepanel';
@@ -28,6 +29,8 @@ export type SidePanelEntry =
       text: string;
       /** How an answer ended, when it failed or was stopped. */
       status?: 'failed' | 'stopped';
+      /** The model that wrote an answer, and where it was sent (PR 12.4). */
+      answeredBy?: AnsweredBy;
       error?: { message: string; fix: string };
     };
 
@@ -47,13 +50,14 @@ export interface SidePanelChat {
 export type SidePanelUpdate =
   | SidePanelChat
   | { type: 'empty'; theme: Theme; onPr: boolean }
-  | { type: 'add'; id: number; role: ChatRole; text: string }
+  | { type: 'add'; id: number; role: ChatRole; text: string; answeredBy?: AnsweredBy }
   | { type: 'update'; id: number; text: string }
   | { type: 'error'; id: number; message: string; fix: string }
   | { type: 'stopped'; id: number }
   | { type: 'note'; text: string }
   | { type: 'clear' }
   | { type: 'subject'; subject: ChatSubject }
+  | { type: 'answeredBy'; id: number; answeredBy: AnsweredBy }
   | { type: 'busy'; busy: boolean }
   | { type: 'theme'; theme: Theme }
   | { type: 'focus' };

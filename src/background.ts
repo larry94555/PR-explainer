@@ -287,6 +287,8 @@ const backgroundPause = createBackgroundPause({
 const followClaudePause = async () => {
   const settings = await workerSettings();
   explainQueue.setPaused(!backgroundAllowed(settings, 'background'), 'claude');
+  // The toolbar button's tooltip says code is sent to Anthropic (PR 12.4).
+  void toolbar.showClaude(settings.modelServer === 'claude');
 };
 void followClaudePause();
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -472,8 +474,13 @@ listenForDebugLogPorts(chrome.runtime, debugLog);
 // arrives and stop it midway (see src/messaging/streamPort.ts).
 // They go through the queue, which joins a click to the same line's
 // background job and stops the others while it runs.
+// A mouse press (PR 11.1) joins a line's job like a click, but runs it as a
+// press, which Claude holds (review on #89).
 listenForExplainPorts(chrome.runtime, (payload, { tab, ...options }) =>
-  explainQueue.add(explainJob(payload, tab), options),
+  explainQueue.add(explainJob(payload, tab), {
+    ...options,
+    ...(payload.press === true && { press: true }),
+  }),
 );
 // Pages with background work keep a port open, which keeps this worker
 // running, and hear from it when it has restarted (PR 11.5).

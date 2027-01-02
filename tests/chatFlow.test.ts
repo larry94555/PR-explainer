@@ -1,3 +1,4 @@
+import type { AnsweredBy } from '../src/popup/answeredBy';
 import {
   chatSessionFor,
   CurrentChat,
@@ -37,7 +38,7 @@ const MODEL = 'qwen2.5-coder:7b';
 /** One request the fake service worker is answering; the test decides how it ends. */
 interface FakeRequest {
   messages: ChatMessage[];
-  chunk(text: string): void;
+  chunk(text: string, answeredBy?: AnsweredBy): void;
   resolve(result: ChatResult): void;
   reject(error: unknown): void;
   stop: ReturnType<typeof vi.fn>;
@@ -46,18 +47,20 @@ interface FakeRequest {
 /** Opens the real chat panel with a mocked client. */
 function setup(session = new ChatSession(SEED), streamAnswers = false) {
   const requests: FakeRequest[] = [];
-  const ask = vi.fn((messages: ChatMessage[], onChunk: (text: string) => void) => {
-    let resolve!: (result: ChatResult) => void;
-    let reject!: (error: unknown) => void;
-    const result = new Promise<ChatResult>((res, rej) => {
-      resolve = res;
-      reject = rej;
-    });
-    result.catch(() => {});
-    const stop = vi.fn();
-    requests.push({ messages, chunk: onChunk, resolve, reject, stop });
-    return { result, stop };
-  });
+  const ask = vi.fn(
+    (messages: ChatMessage[], onChunk: (text: string, answeredBy?: AnsweredBy) => void) => {
+      let resolve!: (result: ChatResult) => void;
+      let reject!: (error: unknown) => void;
+      const result = new Promise<ChatResult>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      result.catch(() => {});
+      const stop = vi.fn();
+      requests.push({ messages, chunk: onChunk, resolve, reject, stop });
+      return { result, stop };
+    },
+  );
   const panel = startChat(
     { ask, openPanel: (options) => openChatPanel({ ...options, streamAnswers }) },
     session,
@@ -125,7 +128,11 @@ describe('chat flow', () => {
     expect(lastAnswer().querySelector('strong')!.textContent).toBe('fake timers');
     expect(root().querySelector('.chat')!.getAttribute('data-busy')).toBe('false');
     expect(session.turns).toEqual([
-      { question: 'How would I unit test this?', answer: 'Use **fake timers**.' },
+      {
+        question: 'How would I unit test this?',
+        answer: 'Use **fake timers**.',
+        answeredBy: { model: MODEL },
+      },
     ]);
   });
 
@@ -433,6 +440,82 @@ describe('chat across lines (PR 5.4)', () => {
     expect(last().messages).toHaveLength(4);
   });
 
+  describe('which model wrote each answer (PR 12.4, review on #89)', () => {
+    const labels = () =>
+      [...root().querySelectorAll<HTMLElement>('.answered-by')].map((el) => el.textContent);
+    const sentLine = () => root().querySelector<HTMLElement>('.sent-to')!;
+    const CLAUDE = { model: 'sonnet', sentTo: 'anthropic' as const };
+    const CLAUDE_SEED: ChatSeed = {
+      ...SEED,
+      answeredBy: { model: 'claude-haiku-5-5', sentTo: 'anthropic' },
+    };
+
+    it("names the explanation's model, with sent to Anthropic for Claude", () => {
+      setup(new ChatSession(CLAUDE_SEED));
+      expect(labels()).toEqual(['Claude Haiku · sent to Anthropic']);
+      expect(sentLine().hidden).toBe(false);
+    });
+
+    it('keeps each answer its own model when the server changes mid-chat', async () => {
+      const { session, last } = setup(new ChatSession({ ...SEED, answeredBy: { model: MODEL } }));
+      send('What does this do?');
+      last().chunk('It lists', CLAUDE);
+      // Named with the first text, before the answer is done.
+      expect(labels()).toEqual([MODEL, 'Claude Sonnet · sent to Anthropic']);
+      last().resolve({
+        status: 'done',
+        answer: 'It lists local hosts.',
+        model: 'claude-sonnet-5-6',
+        sentTo: 'anthropic',
+      });
+      await flush();
+      send('And then?');
+      last().chunk('Then', { model: MODEL });
+      last().resolve({ status: 'done', answer: 'Then it returns.', model: MODEL });
+      await flush();
+      expect(labels()).toEqual([MODEL, 'Claude Sonnet · sent to Anthropic', MODEL]);
+      expect(sentLine().hidden).toBe(false);
+      expect(session.turns.map((turn) => turn.answeredBy)).toEqual([
+        { model: 'claude-sonnet-5-6', sentTo: 'anthropic' },
+        { model: MODEL },
+      ]);
+    });
+
+    it('keeps a stopped Claude reply labelled after an Ollama answer, and on reopening', async () => {
+      const { panel, session, last } = setup();
+      send('First?');
+      last().chunk('One', { model: MODEL });
+      last().resolve({ status: 'done', answer: 'One.', model: MODEL });
+      await flush();
+      send('Second?');
+      last().chunk('Half', CLAUDE);
+      stopButton().click();
+      expect(labels()).toEqual([MODEL, 'Claude Sonnet · sent to Anthropic']);
+      expect(session.turns.at(-1)).toEqual({
+        question: 'Second?',
+        answer: 'Half',
+        answeredBy: CLAUDE,
+      });
+
+      panel.close();
+      setup(session);
+      expect(labels()).toEqual([MODEL, 'Claude Sonnet · sent to Anthropic']);
+      // New chat goes back to the explanation, which named no model here.
+      root().querySelector<HTMLButtonElement>('.new-chat')!.click();
+      expect(labels()).toEqual([]);
+      expect(sentLine().hidden).toBe(true);
+    });
+
+    it('does not name a model for a reply stopped before any text', () => {
+      const { session, last } = setup();
+      send('Anything?');
+      expect(last()).toBeDefined();
+      stopButton().click();
+      expect(labels()).toEqual([]);
+      expect(session.turns).toEqual([]);
+    });
+  });
+
   it('reopening the chat names the code it moved on to in the header', () => {
     const { panel, session } = setup();
     panel.addCode(OTHER, OTHER_SUBJECT);
@@ -537,6 +620,29 @@ describe('chatSessionFor', () => {
     expect(regenerated.turns).toEqual([]);
     // Asking again later (not regenerated) carries on the new conversation.
     expect(chatSessionFor(sessions, 'o/r#1', SEED)).toBe(regenerated);
+  });
+
+  it('starts a new session when the same text came from another model or server (review on #89)', () => {
+    const sessions = new ChatSessions();
+    const local = chatSessionFor(sessions, 'o/r#1', { ...SEED, answeredBy: { model: 'qwen' } });
+    local.addTurn('Why?', 'Because.');
+    const claude = chatSessionFor(sessions, 'o/r#1', {
+      ...SEED,
+      answeredBy: { model: 'haiku', sentTo: 'anthropic' },
+    });
+    expect(claude).not.toBe(local);
+    expect(claude.turns).toEqual([]);
+    expect(claude.answeredBy).toEqual({ model: 'haiku', sentTo: 'anthropic' });
+    // The same Claude answer again carries on that chat.
+    expect(
+      chatSessionFor(sessions, 'o/r#1', {
+        ...SEED,
+        answeredBy: { model: 'haiku', sentTo: 'anthropic' },
+      }),
+    ).toBe(claude);
+    // Another Ollama model starts over too.
+    const other = chatSessionFor(sessions, 'o/r#1', { ...SEED, answeredBy: { model: 'llama' } });
+    expect(other).not.toBe(claude);
   });
 
   it('does not keep a session without a PR', () => {

@@ -30,7 +30,12 @@
 // "Stopped after …", so the local model's
 // latency is always visible. An answer from the cache says "From cache" (or
 // "Prefetched" when Explain ahead wrote it in the background, PR 10.7) and
-// how long the model took when it first wrote it. Only one popup
+// how long the model took when it first wrote it. The header names the model
+// that wrote the answer. A Claude answer is named on a second row of the
+// header instead, "Claude Haiku · sent to Anthropic" (PR 12.4,
+// src/popup/answeredBy.ts), with what was sent in its tooltip, also when it
+// came from the cache after Model server moved back to Ollama.
+// Only one popup
 // is open at a time, apart from pinned ones: opening a new one closes the
 // old one.
 //
@@ -94,6 +99,13 @@ import type { PromptReport } from '../explain/fitPrompt';
 import { sectionProgress } from './sectionProgress';
 import type { Explanation, SectionKey } from '../explain/parseExplanation';
 import type { LlmTimings } from '../llm/types';
+import {
+  answeredByLabel,
+  answeredByTitle,
+  EXPLAIN_SENT_TITLE,
+  type AnsweredBy,
+  type SentTo,
+} from './answeredBy';
 import type { RoundTrip, TraceTask } from '../trace/types';
 import { buildWaterfall, formatDuration, rowDescription, rowValue } from './latencyBreakdown';
 import { roundTripFacts, roundTripLine, roundTripSummary } from './roundTrips';
@@ -273,13 +285,22 @@ export interface Popup {
    */
   showPartial(markdown: string): void;
   /**
+   * Names the model the request went to, with "· sent to Anthropic" for
+   * Claude, as its first text arrives (review on #89), so text written so
+   * far, or kept by Stop, is never shown without it.
+   */
+  showAnsweredBy(answeredBy: AnsweredBy): void;
+  /**
    * `cached` is set when the answer came from the cache; `prefetched` when
-   * background work wrote it (PR 10.7).
+   * background work wrote it (PR 10.7). `sentTo` is set when the code was
+   * sent to Anthropic for it (PR 12.4): the header then says so, with what
+   * was sent in its tooltip.
    */
   showExplanation(
     explanation: Explanation,
     model?: string,
     cached?: { elapsedMs: number; prefetched?: boolean },
+    sentTo?: SentTo,
   ): void;
   /**
    * Shows what went wrong and the fix. With `action`, a button under the fix
@@ -520,6 +541,10 @@ export function openPopup(
   title.textContent = 'PR Explainer';
   const modelLabel = doc.createElement('span');
   modelLabel.className = 'model';
+  // The second row of the header for a Claude answer (PR 12.4).
+  const answeredByRow = doc.createElement('span');
+  answeredByRow.className = 'answered-by';
+  answeredByRow.hidden = true;
   const elapsedLabel = doc.createElement('span');
   elapsedLabel.className = 'elapsed';
   const closeButton = doc.createElement('button');
@@ -573,7 +598,7 @@ export function openPopup(
   const copyStatus = doc.createElement('span');
   copyStatus.className = 'sr-only';
   copyStatus.setAttribute('role', 'status');
-  header.append(stopButton, regenerateButton, pinButton, closeButton, copyStatus);
+  header.append(stopButton, regenerateButton, pinButton, closeButton, copyStatus, answeredByRow);
 
   const latency = doc.createElement('div');
   latency.className = 'latency';
@@ -729,9 +754,20 @@ export function openPopup(
     place();
   };
 
-  const setModel = (model?: string) => {
-    modelLabel.textContent = model ?? '';
-    modelLabel.title = model ?? '';
+  // The model as named, for Regenerate's "Explaining with …", apart from the
+  // header's label, which adds "· sent to Anthropic" for a Claude answer.
+  let modelName = '';
+  // A Claude answer is named on a row of its own in the header, which has no
+  // room left on its first row: "Claude Haiku · sent to Anthropic".
+  const setModel = (model?: string, sentTo?: SentTo) => {
+    modelName = model ?? '';
+    const sent = Boolean(model) && sentTo === 'anthropic';
+    modelLabel.textContent = sent ? '' : modelName;
+    modelLabel.title = sent ? '' : modelName;
+    answeredByRow.hidden = !sent;
+    const by = { model: modelName, ...(sent && { sentTo }) };
+    answeredByRow.textContent = sent ? answeredByLabel(by) : '';
+    answeredByRow.title = sent ? answeredByTitle(by, EXPLAIN_SENT_TITLE) : '';
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -876,7 +912,7 @@ export function openPopup(
 
   const regenerate = () => {
     if (state !== 'done' && state !== 'failed' && state !== 'stopped') return;
-    popup.showLoading(modelLabel.textContent || undefined);
+    popup.showLoading(modelName || undefined);
     options.onRegenerate?.();
   };
   regenerateButton.addEventListener('click', regenerate);
@@ -961,9 +997,9 @@ export function openPopup(
       setBody('streaming', partialBody(markdown));
       if (follow) panel.scrollTop = panel.scrollHeight;
     },
-    showExplanation(explanation, model, cached) {
+    showExplanation(explanation, model, cached, sentTo) {
       if (state === 'closed' || state === 'stopped') return;
-      setModel(model);
+      setModel(model, sentTo);
       answer = explanation;
       if (cached) showCached(cached.elapsedMs, cached.prefetched === true);
       else stopTicking('Answered in ');
@@ -997,8 +1033,14 @@ export function openPopup(
       }
       setBody('done', ...keys.map((key) => sectionNode(doc, key, explanation[key])), ...notes);
     },
+    showAnsweredBy(answeredBy) {
+      if (state !== 'loading' && state !== 'streaming') return;
+      setModel(answeredBy.model, answeredBy.sentTo);
+    },
     showError(message, fix, action) {
       if (state === 'closed' || state === 'stopped') return;
+      // The error replaces any text the model wrote, so nothing shown is its.
+      setModel(modelName);
       stopTicking('Failed after ');
       const error = doc.createElement('div');
       error.className = 'error';

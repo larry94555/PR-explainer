@@ -5,6 +5,7 @@
 // answers as they are written box ticked.
 
 import { openChatPanel, type ChatPanelMessage, type ChatSubject } from '../src/chat/chatPanel';
+import type { AnsweredBy } from '../src/popup/answeredBy';
 
 const EXPLANATION = [
   '**What it does:** Retries the `fetch` call up to three times, waiting longer each time.',
@@ -57,10 +58,20 @@ const ANSWERS = [
 const status = document.querySelector('#status')!;
 let answered = 0;
 
+/** The model named under the header (PR 12.4): Claude, or a local model. */
+function answeredBy(): AnsweredBy {
+  return document.querySelector<HTMLInputElement>('#claude')!.checked
+    ? { model: 'claude-sonnet-5-6', sentTo: 'anthropic' }
+    : { model: 'qwen2.5-coder:7b' };
+}
+
 function open(subject: ChatSubject, messages: ChatPanelMessage[]): void {
   const chat = openChatPanel({
     subject,
-    messages,
+    // Each answer names its model (PR 12.4).
+    messages: messages.map((message) =>
+      message.role === 'assistant' ? { ...message, answeredBy: answeredBy() } : message,
+    ),
     streamAnswers: document.querySelector<HTMLInputElement>('#stream-answers')!.checked,
     onClose: () => (status.textContent = 'Last event: closed'),
     onSend: (question) => {
@@ -76,6 +87,8 @@ function open(subject: ChatSubject, messages: ChatPanelMessage[]): void {
         timer = setInterval(() => {
           if (!chat.isOpen) return clearInterval(timer);
           shown++;
+          // With the first word, as the service worker sends it.
+          if (shown === 1) answer.setAnsweredBy(answeredBy());
           answer.update(words.slice(0, shown).join(''));
           if (shown >= words.length) {
             clearInterval(timer);

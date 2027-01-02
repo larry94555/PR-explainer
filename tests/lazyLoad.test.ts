@@ -39,6 +39,7 @@ function attach() {
         elapsedMs: 0,
         showLoading: () => {},
         showPartial: () => {},
+        showAnsweredBy: () => {},
         showExplanation: () => {},
         showError: () => {},
         showPrompt: () => {},

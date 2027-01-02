@@ -15,6 +15,7 @@
 import type { Explanation, SectionKey } from '../explain/parseExplanation';
 import type { ChatSubject } from './chatPanel';
 import type { ChatMessage } from '../llm/types';
+import type { AnsweredBy } from '../popup/answeredBy';
 
 export const CHAT_SYSTEM_PROMPT = [
   'You are a senior software engineer helping a colleague review a GitHub pull request.',
@@ -40,12 +41,16 @@ export interface ChatSeed {
   context: string;
   /** The explanation shown in the popup. */
   explanation: Explanation;
+  /** The model that wrote the explanation, and where it was sent (PR 12.4). */
+  answeredBy?: AnsweredBy;
 }
 
 /** One finished question and answer. */
 export interface ChatTurn {
   question: string;
   answer: string;
+  /** The model that wrote the answer, and where it was sent (PR 12.4, review on #89). */
+  answeredBy?: AnsweredBy;
 }
 
 /**
@@ -79,6 +84,8 @@ export class ChatSession {
   readonly context: string;
   readonly explanation: Explanation;
   #entries: ChatEntry[] = [];
+  /** The model that wrote the explanation, and where it was sent (PR 12.4). */
+  readonly answeredBy: AnsweredBy | undefined;
 
   constructor(seed: ChatSeed) {
     if (typeof seed.context !== 'string' || !seed.context.trim()) {
@@ -86,12 +93,21 @@ export class ChatSession {
     }
     this.context = seed.context;
     this.explanation = { ...seed.explanation };
+    this.answeredBy = seed.answeredBy && { ...seed.answeredBy };
   }
 
   /** The finished questions and answers, oldest first. */
   get turns(): readonly ChatTurn[] {
     return this.#entries.flatMap((entry) =>
-      entry.kind === 'turn' ? [{ question: entry.question, answer: entry.answer }] : [],
+      entry.kind === 'turn'
+        ? [
+            {
+              question: entry.question,
+              answer: entry.answer,
+              ...(entry.answeredBy && { answeredBy: entry.answeredBy }),
+            },
+          ]
+        : [],
     );
   }
 
@@ -183,11 +199,16 @@ export class ChatSession {
    * empty answer is not recorded, since the model said nothing to build on.
    * Returns whether the turn was recorded.
    */
-  addTurn(question: string, answer: string): boolean {
+  addTurn(question: string, answer: string, answeredBy?: AnsweredBy): boolean {
     const asked = cleanQuestion(question);
     const said = answer.trim();
     if (!said) return false;
-    this.#entries.push({ kind: 'turn', question: asked, answer: said });
+    this.#entries.push({
+      kind: 'turn',
+      question: asked,
+      answer: said,
+      ...(answeredBy && { answeredBy: { ...answeredBy } }),
+    });
     return true;
   }
 }

@@ -1,3 +1,4 @@
+import { CHAT_SENT_TITLE } from '../src/popup/answeredBy';
 import {
   CHAT_PANEL_ID,
   currentChatPanel,
@@ -437,10 +438,68 @@ describe('chat panel', () => {
           layout,
           subject: { ...SUBJECT, code: [{ lineNumber: 12, text: 'x' }] },
         });
-        expect(codeBox().previousElementSibling?.className).toBe('header');
+        // The model line (PR 12.4) sits right under the header.
+        expect(codeBox().previousElementSibling?.className).toBe('sent-to');
+        expect(codeBox().previousElementSibling?.previousElementSibling?.className).toBe('header');
         expect(codeBox().nextElementSibling?.className).toBe('messages');
         chat.close();
       }
+    });
+  });
+
+  describe('which model wrote each answer (PR 12.4, review on #89)', () => {
+    const sentLine = () => shadow().querySelector<HTMLElement>('.sent-to')!;
+    const labels = () =>
+      [...shadow().querySelectorAll<HTMLElement>('.answered-by')].map((el) => el.textContent);
+    const CLAUDE = { model: 'claude-sonnet-5-6', sentTo: 'anthropic' as const };
+
+    it('names each answer above it, and says under the header when any went to Anthropic', () => {
+      const chat = open({
+        messages: [
+          { role: 'assistant', text: 'Explained.', answeredBy: { model: 'qwen2.5-coder:7b' } },
+          { role: 'user', text: 'Why?' },
+        ],
+      });
+      expect(labels()).toEqual(['qwen2.5-coder:7b']);
+      expect(sentLine().hidden).toBe(true);
+
+      const answer = chat.addMessage('assistant', '');
+      answer.setAnsweredBy(CLAUDE);
+      answer.update('Because.');
+      // Each answer keeps its own model: the local one is not relabelled.
+      expect(labels()).toEqual(['qwen2.5-coder:7b', 'Claude Sonnet · sent to Anthropic']);
+      const label = shadow().querySelectorAll<HTMLElement>('.answered-by')[1]!;
+      expect(label.nextElementSibling).toBe(answer.element);
+      expect(label.title).toBe(`claude-sonnet-5-6\n${CHAT_SENT_TITLE}`);
+      expect(sentLine().hidden).toBe(false);
+      expect(sentLine().textContent).toBe('This chat was sent to Anthropic');
+
+      // A later local answer does not hide that the chat went to Anthropic.
+      chat.addMessage('assistant', 'Local.', { model: 'qwen2.5-coder:7b' });
+      expect(sentLine().hidden).toBe(false);
+      chat.clear();
+      expect(sentLine().hidden).toBe(true);
+    });
+
+    it('keeps the label on a stopped answer', () => {
+      const chat = open();
+      const answer = chat.addMessage('assistant', '');
+      chat.setBusy(true);
+      answer.setAnsweredBy(CLAUDE);
+      answer.update('Half');
+      answer.showStopped();
+      chat.setBusy(false);
+      expect(labels()).toEqual(['Claude Sonnet · sent to Anthropic']);
+      expect(answer.element.dataset.sentTo).toBe('anthropic');
+    });
+
+    it("says nothing of Anthropic for Chrome's built-in model, and nothing for a question", () => {
+      const chat = open({
+        messages: [{ role: 'assistant', text: 'Hi', answeredBy: { model: 'chrome-built-in' } }],
+      });
+      chat.addMessage('user', 'Q', CLAUDE);
+      expect(labels()).toEqual(['chrome-built-in']);
+      expect(sentLine().hidden).toBe(true);
     });
   });
 
