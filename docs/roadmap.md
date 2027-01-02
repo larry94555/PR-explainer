@@ -1462,10 +1462,23 @@ At 6.4 tokens per second, 2 seconds is about 12 tokens, so `deepseek-r1:7b` on t
 - **Unit tests added:** `speedTest.test.ts` checks the three Claude models are timed in order, each streamed to its first word and its end with nothing loaded, a failure (such as the usage limit) goes on to the next, and Stop. `optionsPage.test.ts` checks the warning before anything is sent and Cancel, the table's columns and rows for Claude, Liked from ratings named by the Claude model, Use this model saving only the explanation model, a failed model's row, Ollama's results and columns coming back on switching, and nothing offered before Use Claude. `ratings.test.ts` checks a Claude alias takes in its versions but not another family or version, and their Liked share. `benchArgs.test.ts` checks `--server claude`: its models, one run by default, and what it cannot go with. `benchStats.test.ts` checks its section: Claude Code instead of Ollama, no temperature, a heading per model by its alias with its label and the model that answered, the Liked table, and the intro. `helperRuntime.test.ts` checks the Node runtime answers and streams through the extension's client, reports a missing helper as `helper-missing`, and a helper that exits early.
 - **Screenshots:** the question before the Speed test, [light](screenshots/pr-12.6/1-warning-light.png) and [dark](screenshots/pr-12.6/1-warning-dark.png); the Speed test table with the three Claude models, [light](screenshots/pr-12.6/2-results-light.png) and [dark](screenshots/pr-12.6/2-results-dark.png); after **Use this model** on Sonnet ([3](screenshots/pr-12.6/3-use-this-model-light.png)). Taken from the settings page with a stand-in helper, so the times are made up.
 - **How to test (Windows 11, Command Prompt):**
-  1. Run `npm install` if you have not since the last pull, then `npm test`. Confirm all tests pass. Run `npm run lint` and `npm run build` and confirm both succeed.
-  2. With Claude picked, click **Speed test** on the settings page, confirm the warning, and confirm a row for each of Haiku, Sonnet and Opus with its times.
-  3. Rate a few Claude answers, run the Speed test again, and confirm the **Liked** column counts them.
-  4. Run `npm run bench -- --server claude` and confirm `docs/latency.md` gains rows for the three models.
+  1. Get the code and build it, in the repo folder:
+     ```
+     git checkout main
+     git pull
+     npm install
+     npm test
+     npm run lint
+     npm run build
+     ```
+     Confirm all tests pass, lint and build succeed, and the build ends with `✓ built in ...`.
+  2. If you have not already, install the Claude Code helper once with `npm run helper:install`, and make sure Claude Code is signed in (`claude auth status` shows your Pro or Max plan; if not, run `claude auth login`).
+  3. Open `chrome://extensions`. The **PR Explainer** card must be the one loaded from this repo's **`dist`** folder and show the ID `kpjpnmckhfhoegcdicafkolfiapiadll` (turn on **Developer mode** at the top right to see IDs). If the card shows another ID or folder, remove it and use **Load unpacked** on the `dist` folder. Then click the card's **reload** icon (circular arrow). Close any settings tab that was already open.
+  4. On the card, click **Details**, then **Extension options**. Claude is not in the **Model** list: it is the third choice of **Model server**, at the top of the page. Set **Model server** to **Claude (your subscription)**, read the notice and press **Use Claude**. Confirm the page says Claude Code is ready, and **Model** now lists Claude Haiku, Claude Sonnet and Claude Opus.
+  5. Scroll down to **Speed** and click **Speed test**. Confirm a question says it sends three requests to Anthropic. Click **Cancel** and confirm nothing runs; click **Speed test** again and then **Run Speed test**. Confirm a row for each of Claude Haiku, Sonnet and Opus with **First word** and **Time**.
+  6. Rate a few Claude answers on a PR (reload the PR tab first), run the Speed test again, and confirm the **Liked** column counts them.
+  7. Click **Use this model** on Sonnet and confirm **Model** at the top now says Claude Sonnet.
+  8. Run `npm run bench -- --server claude` and confirm it says how many requests it will send, then that `docs/latency.md` gains a section with the three models.
 
 ---
 
